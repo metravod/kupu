@@ -361,7 +361,7 @@ el.text.addEventListener('keyup', e => { if (e.shiftKey || e.metaKey || e.altKey
 el.text.addEventListener('mouseup', refreshChip);
 el.text.addEventListener('click', refreshChip);
 
-function renderTurns(turns, suggestions) {
+function renderTurns(turns, suggestions, error) {
   el.log.innerHTML = '';
   for (const t of turns) {
     const d = document.createElement('div');
@@ -371,6 +371,17 @@ function renderTurns(turns, suggestions) {
     const body = document.createElement('div'); body.className = 'body';
     if (t.role === 'agent') { body.classList.add('md'); body.innerHTML = MD.render(t.text); }
     else body.textContent = t.text;
+    d.append(who, body);
+    el.log.appendChild(d);
+  }
+  // A failed turn would otherwise be silent: can_send is true for a failure
+  // too, so the spinner stops and the button returns with no explanation.
+  if (error) {
+    const d = document.createElement('div');
+    d.className = 'turn system';
+    const who = document.createElement('div'); who.className = 'who'; who.textContent = 'sumi';
+    const body = document.createElement('div'); body.className = 'body';
+    body.textContent = error;
     d.append(who, body);
     el.log.appendChild(d);
   }
@@ -421,7 +432,7 @@ function connect(id) {
     st.canSend = v.can_send;
     el.send.disabled = !v.can_send;
     setStatus(v.can_send ? '' : 'агент думает…', !v.can_send);
-    renderTurns(v.turns, v.suggestions);
+    renderTurns(v.turns, v.suggestions, v.error);
   });
   source.onerror = () => { setStatus('соединение потеряно, переподключаюсь…', true); };
 }

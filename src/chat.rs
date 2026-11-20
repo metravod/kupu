@@ -213,6 +213,49 @@ pub struct ChatView {
     pub can_send: bool,
     pub turns: Vec<TurnView>,
     pub suggestions: Vec<Suggestion>,
+    /// Why the agent did not answer, when it did not. Without this a failed
+    /// turn is indistinguishable from silence: `can_send` is true for
+    /// `Failed` too, so the spinner stops, the button returns, and nothing
+    /// explains itself — while the reason sits in the snapshot we already
+    /// hold (`node.stderr`) and in `err.txt` on disk.
+    pub error: Option<String>,
+}
+
+/// How much stderr to show. The tail carries the diagnosis (an agent prints
+/// progress first and dies last); the head carries noise.
+const STDERR_SHOWN: usize = 700;
+
+/// The human-facing reason a chat stopped answering, if it stopped.
+///
+/// Only `Failed` and `Stale` speak: a finished turn with stderr noise is not
+/// an error (`codex` prints "Reading additional input from stdin..." and
+/// exits 0), and showing that would teach the user to ignore the message.
+pub fn failure_note(node: &zori::state::TaskNode) -> Option<String> {
+    match node.status {
+        TaskStatus::Failed => {
+            // Counted in chars, not bytes: stderr is the agent's prose and a
+            // byte slice would cut a Cyrillic letter in half.
+            let tail: Vec<char> = node.stderr.trim().chars().collect();
+            let body: String = if tail.is_empty() {
+                "агент завершился без объяснений".to_string()
+            } else if tail.len() > STDERR_SHOWN {
+                let keep: String = tail[tail.len() - STDERR_SHOWN..].iter().collect();
+                format!("…{keep}")
+            } else {
+                tail.iter().collect()
+            };
+            let code = node
+                .exit_code
+                .map(|c| format!(" (код {c})"))
+                .unwrap_or_default();
+            Some(format!("агент упал{code}: {body}"))
+        }
+        // Set on restart for a chat that was mid-turn when sumi died.
+        TaskStatus::Stale => Some(
+            "ход был прерван перезапуском sumi — можно продолжить тем же полем ввода".to_string(),
+        ),
+        _ => None,
+    }
 }
 
 #[derive(Serialize)]
@@ -456,6 +499,7 @@ impl Chats {
             model: chat.model.clone(),
             status: node.status.label().to_string(),
             can_send,
+            error: failure_note(node),
             turns: node
                 .turns
                 .iter()
@@ -631,6 +675,77 @@ fn spawn_persister(mut rx: broadcast::Receiver<RunState>, dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zori::state::TaskNode;
+
+    fn node(status: TaskStatus, stderr: &str, exit: Option<i32>) -> TaskNode {
+        let mut n = TaskNode::new(NODE, "coddy", None, false, vec![]);
+        n.status = status;
+        n.stderr = stderr.to_string();
+        n.exit_code = exit;
+        n
+    }
+
+    #[test]
+    fn a_finished_turn_with_noise_is_not_an_error() {
+        // codex prints "Reading additional input from stdin..." and exits 0.
+        // Surfacing that as a failure would teach the user to ignore the one
+        // message that matters.
+        let n = node(
+            TaskStatus::Done,
+            "Reading additional input from stdin...",
+            Some(0),
+        );
+        assert_eq!(failure_note(&n), None);
+    }
+
+    #[test]
+    fn a_failure_carries_the_reason_and_the_exit_code() {
+        let n = node(
+            TaskStatus::Failed,
+            "An active OpenCode Go subscription is required to use OpenCode Go models.",
+            Some(1),
+        );
+        let note = failure_note(&n).expect("a failure must explain itself");
+        assert!(note.contains("OpenCode Go subscription"), "{note}");
+        assert!(note.contains("код 1"), "{note}");
+    }
+
+    #[test]
+    fn a_failure_without_stderr_still_says_something() {
+        let n = node(TaskStatus::Failed, "", Some(137));
+        let note = failure_note(&n).expect("silence is not an answer");
+        assert!(note.contains("без объяснений"), "{note}");
+        assert!(note.contains("код 137"), "{note}");
+    }
+
+    #[test]
+    fn a_long_stderr_is_cut_from_the_front() {
+        // The diagnosis is at the end: an agent prints progress first and dies
+        // last, so keeping the head would keep the noise.
+        let n = node(
+            TaskStatus::Failed,
+            &format!("{}ИСТОЧНИК ПРОБЛЕМЫ", "мусор ".repeat(400)),
+            Some(1),
+        );
+        let note = failure_note(&n).unwrap();
+        assert!(note.ends_with("ИСТОЧНИК ПРОБЛЕМЫ"), "{note}");
+        assert!(note.starts_with("агент упал (код 1): …"), "{note}");
+        assert!(note.chars().count() < STDERR_SHOWN + 60, "too long");
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_explained_as_a_restart() {
+        let n = node(TaskStatus::Stale, "", None);
+        let note = failure_note(&n).expect("a stale turn needs a word too");
+        assert!(note.contains("перезапуском"), "{note}");
+    }
+
+    #[test]
+    fn a_running_turn_is_silent() {
+        // While the agent works the UI shows "thinking"; no message yet.
+        let n = node(TaskStatus::Running, "partial noise", None);
+        assert_eq!(failure_note(&n), None);
+    }
 
     #[test]
     fn compose_carries_question_doc_and_protocol() {
