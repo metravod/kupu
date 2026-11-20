@@ -1,0 +1,763 @@
+//! One conversation with one CLI agent, about one document.
+//!
+//! A sumi chat is, deliberately, a zori chat: a one-node flow handed to
+//! [`TrackedRun`] and watched through [`Emitter`]. That buys session
+//! continuity (the harness's own resume), a transcript that survives a
+//! restart, and the artifact trail — at the cost of one thing we must handle
+//! ourselves, stated in full below because it is the subtle part of this file.
+//!
+//! **The editing contract rides every message, not just the first.** zori
+//! renders a task's `out:` as the closing `# Output` block when it *renders a
+//! prompt*, but a steer turn goes through `ExecMode::Resume`, which forwards
+//! the human text verbatim (`runner.rs`, `ExecMode::Resume(_, human) =>
+//! human.clone()`). So the contract that tells the agent it may rewrite the
+//! file would exist only on turn one and evaporate on turn two — leaving an
+//! agent that cheerfully answers questions about prose it is no longer
+//! permitted to touch. Hence [`compose`], which wraps every outgoing message
+//! with [`PROTOCOL`]. `out:` still carries it for the first render, so the
+//! agent meets it twice at the start and never loses it afterwards.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use serde_json::json;
+use tokio::sync::broadcast;
+use zori::config::Flow;
+use zori::connectors;
+use zori::runner::{plan, TrackedRun};
+use zori::state::{Emitter, Role, RunState, TaskStatus};
+
+/// The node id inside the one-node flow. Fixed, because the transcript, the
+/// steer call and the reload path all have to agree on it.
+pub const NODE: &str = "chat";
+
+/// What the agent is told, every turn. Kept short and imperative in Russian,
+/// matching zori's own protocol style: it is the last thing the model reads
+/// before answering, so it must define what a valid reply *is*.
+pub const PROTOCOL: &str = "\
+Ты — редактор текста в sumi. Рабочая папка содержит один markdown-файл; ты можешь \
+его читать и править своими инструментами — это ожидаемое действие, а не ошибка.
+
+Правила правок:
+- Правь точечно, только тот фрагмент, о котором речь. Не переписывай файл целиком \
+и не меняй то, что не просили.
+- Не создавай новых файлов, не двигай и не удаляй файлы, пока об этом прямо не попросили.
+- После правки скажи в одном-двух предложениях, что именно изменилось.
+
+Если правку удобнее вернуть текстом, а не применять самому, выдай блок, помеченный \
+```suggestion (тройной обратный апостроф + слово suggestion): внутри ТОЛЬКО \
+заменяющий текст, без пояснений и без обрамляющих кавычек. Приложение вставит его \
+на место выделенного фрагмента кнопкой.
+
+Отвечай по делу, без воды и без пересказа того, что я и так вижу.";
+
+/// How long to wait for an agent turn before the harness's own timeout bites.
+/// Generous on purpose: an agent that rewrites a whole section is slow, and a
+/// premature timeout destroys work in progress.
+const TURN_TIMEOUT_SECS: u64 = 1800;
+
+/// A document excerpt offered as context, with the offsets the browser had
+/// selected. Offsets travel back for the suggestion button to replace exactly
+/// what was asked about.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct Excerpt {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Everything starting a conversation needs, straight off the browser's POST.
+/// One type instead of eight loose arguments, and the shape the browser sends
+/// is then defined in exactly one place.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ChatSpec {
+    pub doc: String,
+    pub harness: String,
+    pub model: String,
+    pub question: String,
+    #[serde(default)]
+    pub excerpt: Option<Excerpt>,
+}
+
+/// The message handed to the agent: the excerpt, the question, and the
+/// contract. Composed here rather than in the browser so the shape is one
+/// thing, testable, and the same on the first turn and the twentieth.
+pub fn compose(question: &str, doc: &str, excerpt: Option<&Excerpt>) -> String {
+    let mut s = String::new();
+    s.push_str("Файл: ");
+    s.push_str(doc);
+    s.push('\n');
+    // A selection that is only whitespace says nothing about scope, so it is
+    // treated exactly like no selection at all. Either way the agent is told
+    // which scope the question covers — silence here would leave it guessing
+    // whether to touch the whole file or a part of it.
+    let quoted = excerpt.filter(|ex| !ex.text.trim().is_empty());
+    s.push('\n');
+    match quoted {
+        Some(ex) => {
+            s.push_str("Выделенный фрагмент (его и правь, если речь о нём):\n");
+            s.push_str(ex.text.trim_end());
+            s.push('\n');
+        }
+        None => s.push_str("Вопрос про весь файл.\n"),
+    }
+    s.push_str("\nЗапрос: ");
+    s.push_str(question.trim());
+    s.push_str("\n\n---\n");
+    s.push_str(PROTOCOL);
+    s
+}
+
+/// A ```suggestion block the agent offered instead of editing the file itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggestion {
+    pub replacement: String,
+    /// The selection these offsets came from, echoed back so the browser can
+    /// apply the right one when several are pending.
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Pull the ```suggestion blocks out of an agent reply.
+///
+/// Fence handling is line-based and tolerant of a missing closing fence at the
+/// end of output (a clipped reply is the common case): the block runs to the
+/// end of the text then. Only the *content* is kept, trimmed of one layer of
+/// surrounding blank lines — an agent pads, and padding would become stray
+/// blank lines in the document.
+pub fn parse_suggestions(reply: &str) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = reply.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if !opens_fence(lines[i]) {
+            i += 1;
+            continue;
+        }
+        let mut body = Vec::new();
+        i += 1;
+        while i < lines.len() && !closes_fence(lines[i]) {
+            body.push(lines[i]);
+            i += 1;
+        }
+        // Skip the closing fence when there was one.
+        if i < lines.len() {
+            i += 1;
+        }
+        while body.first().is_some_and(|l| l.trim().is_empty()) {
+            body.remove(0);
+        }
+        while body.last().is_some_and(|l| l.trim().is_empty()) {
+            body.pop();
+        }
+        if body.is_empty() {
+            continue;
+        }
+        out.push(Suggestion {
+            replacement: body.join("\n"),
+            start: 0,
+            end: 0,
+        });
+    }
+    out
+}
+
+fn opens_fence(line: &str) -> bool {
+    let t = line.trim_start();
+    // Three or more backticks, then optional spaces, then the `suggestion` tag.
+    let Some(rest) = t.strip_prefix("```") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches('`');
+    rest.trim().eq_ignore_ascii_case("suggestion")
+}
+
+fn closes_fence(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("```") && t[3..].trim_start_matches('`').trim().is_empty()
+}
+
+/// One live conversation, plus what the UI needs to render it.
+pub struct ManagedChat {
+    emitter: Emitter,
+    tracked: TrackedRun,
+    /// Serialises user-initiated turns so two Enter presses cannot interleave
+    /// two drivers on one session (the same guard zori's console uses).
+    op_lock: Arc<tokio::sync::Mutex<()>>,
+    pub doc: String,
+    pub harness: String,
+    pub model: String,
+    /// The excerpt the last question was asked about; a suggestion block
+    /// applies to it.
+    pub selection: Option<Excerpt>,
+}
+
+/// Every chat, keyed by id. Cheap to share into handlers.
+#[derive(Default)]
+pub struct Chats {
+    inner: Mutex<HashMap<String, ManagedChat>>,
+}
+
+/// What the browser gets when it asks for a chat: the transcript and whether
+/// it may send right now.
+#[derive(Serialize)]
+pub struct ChatView {
+    pub id: String,
+    pub doc: String,
+    pub harness: String,
+    pub model: String,
+    pub status: String,
+    pub can_send: bool,
+    pub turns: Vec<TurnView>,
+    pub suggestions: Vec<Suggestion>,
+}
+
+#[derive(Serialize)]
+pub struct TurnView {
+    pub role: &'static str,
+    pub text: String,
+    pub ts: u64,
+}
+
+impl Chats {
+    fn guard(&self) -> std::sync::MutexGuard<'_, HashMap<String, ManagedChat>> {
+        // A panic inside a driver must not turn every later request into a
+        // poisoned lock: enter anyway and say so, loudly.
+        self.inner.lock().unwrap_or_else(|poisoned| {
+            eprintln!("  [warning] chats mutex poisoned by a panicking task — recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    /// Start a conversation about `doc`. The agent is pinned to `docs_root`
+    /// for its whole life, which is what keeps it inside one folder.
+    pub async fn start(
+        &self,
+        docs_root: &Path,
+        runs_root: &Path,
+        spec: ChatSpec,
+    ) -> Result<String> {
+        let ChatSpec {
+            doc,
+            harness,
+            model,
+            question,
+            excerpt,
+        } = spec;
+        let conn = connectors::resolve(&harness, None)
+            .with_context(|| format!("unknown harness {harness}"))?;
+        if !conn.is_agent || !conn.supports_model || !connectors::steerable(&conn) {
+            bail!("{harness} cannot hold a chat: it needs to be a resumable agent with model selection");
+        }
+        if question.trim().is_empty() {
+            bail!("a chat needs a first question");
+        }
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            bail!("a chat needs a model");
+        }
+
+        let first = compose(&question, &doc, excerpt.as_ref());
+
+        // The one-node flow, as data. `out:` carries the protocol for the
+        // first render; `compose` re-sends it on every later turn. Supervision
+        // is off: in a chat the human is present, so nobody should nudge,
+        // retry, or park an ASK: question on their behalf.
+        let flow_value = json!({
+            "name": "sumi-chat",
+            "cwd": docs_root,
+            "default_timeout_secs": TURN_TIMEOUT_SECS,
+            "inputs": { "message": first },
+            "tasks": [{
+                "id": NODE,
+                "harness": harness,
+                "model": model,
+                "in": "${inputs.message}",
+                "out": PROTOCOL,
+                "cwd": docs_root,
+                "workspace": "flow",
+                "watchdog": { "ask": false, "nudges": 0, "retry": 0 }
+            }]
+        });
+        let flow: Flow = serde_json::from_value(flow_value).context("building the chat flow")?;
+        let flow_plan = plan(&flow).context("planning the chat")?;
+
+        let (run_dir, run_id) =
+            zori::artifacts::reserve_run_dir(runs_root, &zori::artifacts::new_run_id("sumi-chat"))
+                .context("reserving a run dir")?;
+        // Persisted next to the state so a restart can rebuild the runner.
+        let flow_path = run_dir.join("flow.json");
+        std::fs::write(
+            &flow_path,
+            serde_json::to_vec_pretty(&flow).unwrap_or_default(),
+        )
+        .context("saving the chat flow")?;
+
+        let sessions_dir = run_dir.join("sessions");
+        let tracked = TrackedRun::new(flow, flow_plan.clone(), &[], run_dir.clone(), sessions_dir)
+            .context("creating the runner")?;
+
+        let mut run_state = RunState::new(
+            run_id.clone(),
+            "sumi-chat".to_string(),
+            flow_path,
+            Some(run_dir.clone()),
+            flow_plan.levels.clone(),
+            &[(
+                NODE.to_string(),
+                harness.to_string(),
+                Some(model.clone()),
+                false,
+                vec![],
+            )],
+        );
+        // Deliberately not `is_chat`: that flag also arms zori's flow-proposal
+        // gate (a chat whose model may emit a ```zori-flow block to be run),
+        // which has no meaning here. We append the first turn by hand instead.
+        run_state.is_chat = false;
+        let emitter = Emitter::new(run_state);
+        emitter.append_turn(NODE, Role::Human, first.clone());
+
+        // Register before spawning: the browser may GET the chat immediately.
+        self.guard().insert(
+            run_id.clone(),
+            ManagedChat {
+                emitter: emitter.clone(),
+                tracked: tracked.clone(),
+                op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                doc: doc.to_string(),
+                harness: harness.to_string(),
+                model: model.clone(),
+                selection: excerpt,
+            },
+        );
+
+        spawn_persister(emitter.subscribe(), run_dir);
+        let exec_emitter = emitter.clone();
+        let handle = tokio::spawn(async move { tracked.run_all(&exec_emitter).await });
+        // A driver that dies would otherwise leave the node `Running` forever
+        // and lock the chat against further questions.
+        let watcher = emitter.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle.await {
+                eprintln!("chat driver died: {e:?}");
+                if watcher.snapshot().nodes[NODE].status == TaskStatus::Running {
+                    watcher.set_status(NODE, TaskStatus::Failed);
+                    watcher.append_turn(NODE, Role::System, format!("driver died: {e}"));
+                }
+            }
+        });
+
+        Ok(run_id)
+    }
+
+    /// Send a follow-up. Refused unless the previous turn reached a terminal
+    /// state, so one session is never driven by two processes at once.
+    pub async fn send(&self, id: &str, question: &str, excerpt: Option<Excerpt>) -> Result<()> {
+        let question = question.trim().to_string();
+        if question.is_empty() {
+            bail!("empty message");
+        }
+        let chat = self
+            .guard()
+            .get(id)
+            .map(|c| {
+                (
+                    c.emitter.clone(),
+                    c.tracked.clone(),
+                    c.op_lock.clone(),
+                    c.doc.clone(),
+                )
+            })
+            .with_context(|| format!("no such chat: {id}"))?;
+        let (emitter, tracked, op_lock, doc) = chat;
+
+        let status = emitter.snapshot().nodes[NODE].status;
+        if status == TaskStatus::Running || status == TaskStatus::Waiting {
+            bail!("the agent is still answering — wait for it or stop it first");
+        }
+        if status == TaskStatus::Pending {
+            bail!("this chat has not started yet");
+        }
+
+        let text = compose(&question, &doc, excerpt.as_ref());
+        // The claim must be atomic with the spawn: two Enter presses arriving
+        // together would otherwise both pass the status check above.
+        let _guard = op_lock.lock().await;
+        if emitter.snapshot().nodes[NODE].status == TaskStatus::Running {
+            bail!("the agent is still answering");
+        }
+        emitter.append_turn(NODE, Role::Human, text.clone());
+        emitter.set_status(NODE, TaskStatus::Running);
+
+        if let Some(c) = self.guard().get_mut(id) {
+            c.selection = excerpt;
+        }
+
+        let exec_emitter = emitter.clone();
+        let watcher = emitter.clone();
+        let handle = tokio::spawn(async move { tracked.steer(&exec_emitter, NODE, &text).await });
+        tokio::spawn(async move {
+            if let Err(e) = handle.await {
+                eprintln!("steer driver died: {e:?}");
+                if watcher.snapshot().nodes[NODE].status == TaskStatus::Running {
+                    watcher.set_status(NODE, TaskStatus::Failed);
+                    watcher.append_turn(NODE, Role::System, format!("driver died: {e}"));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// The transcript and the send gate. `can_send` is what the browser binds
+    /// the Enter key to.
+    pub fn view(&self, id: &str) -> Result<ChatView> {
+        let mut guard = self.guard();
+        let chat = guard
+            .get_mut(id)
+            .with_context(|| format!("no such chat: {id}"))?;
+        let snap = chat.emitter.snapshot();
+        let node = snap
+            .nodes
+            .get(NODE)
+            .with_context(|| format!("chat {id} has no {NODE} node"))?;
+        let can_send = matches!(
+            node.status,
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Stale | TaskStatus::Skipped
+        );
+        // Suggestions come from the latest agent turn only: an older block was
+        // already offered and may have been applied or dismissed.
+        let suggestions = node
+            .turns
+            .iter()
+            .rev()
+            .find(|t| matches!(t.role, Role::Agent))
+            .map(|t| {
+                let sel = chat.selection.clone();
+                parse_suggestions(&t.text)
+                    .into_iter()
+                    .map(|mut s| {
+                        if let Some(ex) = &sel {
+                            s.start = ex.start;
+                            s.end = ex.end;
+                        }
+                        s
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ChatView {
+            id: id.to_string(),
+            doc: chat.doc.clone(),
+            harness: chat.harness.clone(),
+            model: chat.model.clone(),
+            status: node.status.label().to_string(),
+            can_send,
+            turns: node
+                .turns
+                .iter()
+                .map(|t| TurnView {
+                    role: role_name(t.role),
+                    text: t.text.clone(),
+                    ts: t.ts,
+                })
+                .collect(),
+            suggestions,
+        })
+    }
+
+    /// Subscribe to this chat's snapshots, for the SSE stream. Each browser
+    /// tab gets its own receiver; a slow one that lags refetches via GET.
+    pub fn subscribe(&self, id: &str) -> Result<broadcast::Receiver<RunState>> {
+        self.guard()
+            .get(id)
+            .map(|c| c.emitter.subscribe())
+            .with_context(|| format!("no such chat: {id}"))
+    }
+
+    /// Drop a chat from the live registry. Its transcript stays on disk.
+    pub fn close(&self, id: &str) {
+        self.guard().remove(id);
+    }
+
+    /// Every live chat for one document, so reopening a document can resume
+    /// the conversation that was about it.
+    pub fn for_doc(&self, doc: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .guard()
+            .iter()
+            .filter(|(_, c)| c.doc == doc)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Reload chats left on disk by a previous run. A node interrupted
+    /// mid-flight cannot resume (its child process is gone), so it comes back
+    /// terminal and the operator asks again.
+    pub async fn reload_all(&self, runs_root: &Path) -> Result<Vec<String>> {
+        let mut loaded = Vec::new();
+        let entries = match std::fs::read_dir(runs_root) {
+            Ok(e) => e,
+            // No runs dir yet is not an error.
+            Err(_) => return Ok(loaded),
+        };
+        for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+            let dir = entry.path();
+            let state_path = dir.join("state.json");
+            let Ok(text) = std::fs::read_to_string(&state_path) else {
+                continue;
+            };
+            let Ok(mut snap) = serde_json::from_str::<RunState>(&text) else {
+                eprintln!(
+                    "warning: {} is not a readable run state — skipped",
+                    state_path.display()
+                );
+                continue;
+            };
+            if snap.flow_name != "sumi-chat" {
+                continue;
+            }
+            let flow_text = match std::fs::read_to_string(&snap.flow_path) {
+                Ok(t) => t,
+                Err(_) => {
+                    eprintln!("warning: {} lost its flow — skipped", dir.display());
+                    continue;
+                }
+            };
+            let Ok(flow) = serde_json::from_str::<Flow>(&flow_text) else {
+                eprintln!(
+                    "warning: {} has an unreadable flow — skipped",
+                    dir.display()
+                );
+                continue;
+            };
+            let Ok(flow_plan) = plan(&flow) else {
+                eprintln!(
+                    "warning: {} has an unplannable flow — skipped",
+                    dir.display()
+                );
+                continue;
+            };
+            for n in snap.nodes.values_mut() {
+                if matches!(n.status, TaskStatus::Running | TaskStatus::Waiting) {
+                    n.status = TaskStatus::Stale;
+                    n.ask = None;
+                }
+            }
+            snap.recompute_status();
+
+            let sessions_dir = dir.join("sessions");
+            let tracked =
+                match TrackedRun::new(flow.clone(), flow_plan, &[], dir.clone(), sessions_dir) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("warning: could not reattach {}: {e:#}", dir.display());
+                        continue;
+                    }
+                };
+            let node = snap.nodes.get(NODE);
+            let (doc, harness, model, selection) = match node {
+                Some(n) => (
+                    flow.inputs
+                        .get("message")
+                        .and_then(|m| doc_path_of(m))
+                        .unwrap_or_default(),
+                    n.harness.clone(),
+                    n.model.clone().unwrap_or_default(),
+                    None,
+                ),
+                None => continue,
+            };
+            let emitter = Emitter::new(snap);
+            spawn_persister(emitter.subscribe(), dir.clone());
+            self.guard().insert(
+                entry.file_name().to_string_lossy().to_string(),
+                ManagedChat {
+                    emitter,
+                    tracked,
+                    op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                    doc,
+                    harness,
+                    model,
+                    selection,
+                },
+            );
+            loaded.push(entry.file_name().to_string_lossy().to_string());
+        }
+        Ok(loaded)
+    }
+}
+
+/// Recover the document path from the composed first message ("Файл: x/y.md").
+fn doc_path_of(first_message: &str) -> Option<String> {
+    let line = first_message.lines().next()?;
+    line.strip_prefix("Файл: ").map(|p| p.trim().to_string())
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Agent => "agent",
+        Role::Human => "human",
+        Role::System => "system",
+    }
+}
+
+/// Write every snapshot to `<dir>/state.json` until the emitter is dropped.
+/// Write-then-rename so a crash mid-write cannot truncate a good state.
+fn spawn_persister(mut rx: broadcast::Receiver<RunState>, dir: PathBuf) {
+    tokio::spawn(async move {
+        let path = dir.join("state.json");
+        loop {
+            match rx.recv().await {
+                Ok(snap) => {
+                    let json = serde_json::to_vec_pretty(&snap).unwrap_or_default();
+                    let tmp = dir.join("state.json.tmp");
+                    if tokio::fs::write(&tmp, &json).await.is_ok() {
+                        let _ = tokio::fs::rename(&tmp, &path).await;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_carries_question_doc_and_protocol() {
+        let msg = compose("сделай суше", "notes.md", None);
+        assert!(msg.contains("Файл: notes.md"), "{msg}");
+        assert!(msg.contains("Вопрос про весь файл"), "{msg}");
+        assert!(msg.contains("сделай суше"), "{msg}");
+        assert!(
+            msg.contains(PROTOCOL),
+            "the contract must ride every message"
+        );
+    }
+
+    #[test]
+    fn compose_includes_the_excerpt_verbatim() {
+        let ex = Excerpt {
+            text: "Первый абзац.\nВторой.".into(),
+            start: 12,
+            end: 34,
+        };
+        let msg = compose("короче", "notes.md", Some(&ex));
+        assert!(msg.contains("Первый абзац.\nВторой."), "{msg}");
+        assert!(msg.contains("Выделенный фрагмент"), "{msg}");
+        assert!(msg.contains("Файл: notes.md"), "{msg}");
+    }
+
+    #[test]
+    fn compose_treats_a_blank_selection_as_whole_document() {
+        let ex = Excerpt {
+            text: "   \n ".into(),
+            start: 0,
+            end: 2,
+        };
+        let msg = compose("что думаешь", "notes.md", Some(&ex));
+        assert!(
+            !msg.contains("Выделенный фрагмент"),
+            "blank excerpt must not be quoted"
+        );
+        assert!(msg.contains("Вопрос про весь файл"), "{msg}");
+    }
+
+    #[test]
+    fn protocol_survives_beyond_the_first_turn() {
+        // The regression this file exists for: two turns, both carrying the
+        // contract, because zori does not re-render `out:` on a steer.
+        let a = compose("первый вопрос", "d.md", None);
+        let b = compose("второй вопрос", "d.md", None);
+        assert!(a.contains(PROTOCOL) && b.contains(PROTOCOL));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn parses_a_single_suggestion_block() {
+        let reply = "Вот вариант:\n```suggestion\nНовый текст.\n```";
+        assert_eq!(
+            parse_suggestions(reply),
+            vec![Suggestion {
+                replacement: "Новый текст.".into(),
+                start: 0,
+                end: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_multiple_blocks_in_order() {
+        let reply = "```suggestion\nA\n```\nпояснение\n```suggestion\nB\n```";
+        let got = parse_suggestions(reply);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].replacement, "A");
+        assert_eq!(got[1].replacement, "B");
+    }
+
+    #[test]
+    fn keeps_blank_lines_inside_but_trims_the_edges() {
+        let reply = "```suggestion\n\nПервая.\n\nВторая.\n\n```";
+        assert_eq!(
+            parse_suggestions(reply)[0].replacement,
+            "Первая.\n\nВторая."
+        );
+    }
+
+    #[test]
+    fn keeps_markdown_syntax_inside_the_block() {
+        let reply = "```suggestion\n## Заголовок\n\n- пункт\n```";
+        assert_eq!(
+            parse_suggestions(reply)[0].replacement,
+            "## Заголовок\n\n- пункт"
+        );
+    }
+
+    #[test]
+    fn accepts_a_missing_closing_fence() {
+        // A clipped reply is the common failure; the text is still usable.
+        let reply = "```suggestion\nХвост без закрытия";
+        assert_eq!(
+            parse_suggestions(reply)[0].replacement,
+            "Хвост без закрытия"
+        );
+    }
+
+    #[test]
+    fn ignores_ordinary_code_blocks() {
+        let reply = "```rust\nfn main() {}\n```\n```suggestion\nнастоящий\n```";
+        let got = parse_suggestions(reply);
+        assert_eq!(got.len(), 1, "only the tagged block counts: {got:?}");
+        assert_eq!(got[0].replacement, "настоящий");
+    }
+
+    #[test]
+    fn ignores_an_empty_suggestion_block() {
+        assert!(parse_suggestions("```suggestion\n```").is_empty());
+        assert!(parse_suggestions("```suggestion\n\n\n```").is_empty());
+    }
+
+    #[test]
+    fn accepts_wide_and_padded_fences() {
+        let reply = "````suggestion\nглубокий блок\n````";
+        assert_eq!(parse_suggestions(reply)[0].replacement, "глубокий блок");
+        let padded = "   ```suggestion\nотступ\n   ```";
+        assert_eq!(parse_suggestions(padded)[0].replacement, "отступ");
+    }
+
+    #[test]
+    fn recovers_the_doc_path_from_the_first_message() {
+        let msg = compose("q", "sub/notes.md", None);
+        assert_eq!(doc_path_of(&msg).as_deref(), Some("sub/notes.md"));
+        assert_eq!(doc_path_of("мусор без заголовка"), None);
+    }
+}

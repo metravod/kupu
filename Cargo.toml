@@ -1,0 +1,26 @@
+[package]
+name = "sumi"
+version = "0.1.0"
+edition = "2021"
+description = "A plain markdown editor with a chat sidecar: highlight a passage, ask a CLI agent about it, let it edit the document."
+license = "MIT"
+
+[dependencies]
+# sumi is a thin layer: the document, the UI, and the editing contract are
+# ours; running a CLI agent, its session, and the state spine come from zori.
+# Deliberately a path dependency — the plan is to merge the two into one
+# project later, so a shared engine beats a copied one.
+zori = { path = "../zori" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "sync", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+axum = { version = "0.7", features = ["tokio", "json", "query"] }
+futures-util = "0.3"
+async-stream = "0.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
