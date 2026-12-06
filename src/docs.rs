@@ -25,10 +25,9 @@ const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
 /// make the sidebar unusable.
 const MAX_LISTED: usize = 2000;
 
-/// A document as the sidebar shows it. `mtime` doubles as the revision token
-/// for conflict detection: the browser remembers it and asks whether the file
-/// changed on disk (i.e. the agent edited it) since it last loaded or saved.
-/// Nanoseconds since the epoch — the same scale every other endpoint uses.
+/// A document as the sidebar shows it. `mtime` orders the sidebar newest-first
+/// (nanoseconds since the epoch); it is *not* the conflict token — conflict
+/// detection uses a content hash, see `revision_of`.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DocInfo {
     /// Path relative to the documents folder, with `/` separators.
@@ -176,8 +175,8 @@ pub fn list(root: &Path) -> Result<Vec<DocInfo>> {
                 Ok(r) => r.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
-            // Same scale as `read`/`write` return: the sidebar may hand this
-            // token straight into a save's `expect`.
+            // Just a sort key for the sidebar (newest first); the conflict
+            // token is a content hash and does not come from here.
             let mtime = meta.modified().ok().map(nanos_since_epoch).unwrap_or(0);
             out.push(DocInfo {
                 path: rel,
@@ -193,7 +192,7 @@ pub fn list(root: &Path) -> Result<Vec<DocInfo>> {
     Ok(out)
 }
 
-/// Read a document. Returns its text and the `mtime` revision to remember.
+/// Read a document. Returns its text and the revision token to remember.
 pub fn read(root: &Path, rel: &str) -> Result<(String, u64)> {
     let path = confine(root, rel)?;
     let meta = std::fs::metadata(&path).with_context(|| format!("no such document: {rel}"))?;
@@ -209,17 +208,20 @@ pub fn read(root: &Path, rel: &str) -> Result<(String, u64)> {
     // on the next save).
     let text = String::from_utf8(bytes)
         .with_context(|| format!("{rel} is not valid UTF-8 — Kupu edits text files only"))?;
-    Ok((text, meta_modified_nanos(&path)))
+    // `text` is the file's bytes verbatim, so its token is the same one
+    // `revision` recomputes from the file a moment later.
+    let rev = revision_token(text.as_bytes());
+    Ok((text, rev))
 }
 
-/// Only the revision of a document, for the browser's cheap "did the agent
-/// change it?" poll.
+/// Only the revision token of a document, for the browser's cheap "did the
+/// agent change it?" poll.
 pub fn revision(root: &Path, rel: &str) -> Result<u64> {
     let path = confine(root, rel)?;
     if !path.is_file() {
         bail!("no such document: {rel}");
     }
-    Ok(meta_modified_nanos(&path))
+    revision_of(&path).with_context(|| format!("reading revision of {rel}"))
 }
 
 /// Save a document atomically (write tmp, rename) and return the new revision,
@@ -238,7 +240,7 @@ pub fn write(root: &Path, rel: &str, content: &str, expect: Option<u64>) -> Resu
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating directory {}", parent.display()))?;
     }
-    if let (Some(expect), current) = (expect, current_revision(&path)) {
+    if let (Some(expect), current) = (expect, revision_of(&path)) {
         if current != Some(expect) {
             bail!(
                 "conflict: {rel} changed on disk (was {expect}, now {}). Save under a new name or reload.",
@@ -252,7 +254,9 @@ pub fn write(root: &Path, rel: &str, content: &str, expect: Option<u64>) -> Resu
     ));
     std::fs::write(&tmp, content).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, &path).with_context(|| format!("renaming into {}", path.display()))?;
-    Ok(meta_modified_nanos(&path))
+    // The bytes just written are `content` verbatim, so its token is the same
+    // `revision` will recompute from the file — no need to read it back.
+    Ok(revision_of_content(content))
 }
 
 /// Create a document if it does not exist yet, seeded with a heading derived
@@ -277,44 +281,73 @@ pub fn create(root: &Path, rel: &str) -> Result<u64> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "untitled".to_string());
-    std::fs::write(&path, format!("# {stem}\n\n")).with_context(|| format!("creating {rel}"))?;
-    Ok(meta_modified_nanos(&path))
+    let seed = format!("# {stem}\n\n");
+    std::fs::write(&path, &seed).with_context(|| format!("creating {rel}"))?;
+    Ok(revision_of_content(&seed))
 }
 
-/// The one scale a revision is ever expressed in. Every endpoint that hands a
-/// revision out must go through it: the browser carries the token from one
-/// call into another (`GET /api/doc` → save's `expect`), so two endpoints
-/// disagreeing on scale would raise a conflict on every save.
+/// The one scale a revision is ever expressed in, for the time-based value the
+/// sidebar sorts by (`DocInfo::mtime`). Every endpoint that hands out that
+/// value must go through it.
 fn nanos_since_epoch(when: SystemTime) -> u64 {
     when.duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0)
 }
 
-/// The revision token: nanoseconds since the epoch.
-///
-/// Nanoseconds, not seconds, on purpose. A revision is how Kupu detects that
-/// the agent rewrote the file underneath an unsaved draft; whole-second
-/// resolution would miss an edit landing in the same second as our last save
-/// — exactly the race that loses work, and the common one, since an agent
-/// finishes and the operator hits ⌘S moments later. Sub-nanosecond ties are
-/// not something two processes hit by accident.
-fn meta_modified_nanos(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .map(nanos_since_epoch)
-        .unwrap_or(0)
+/// FNV-1a, 64-bit. Cheap, dependency-free, and good enough to tell two saved
+/// drafts apart — this is a change detector, not a security primitive.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
-/// The same token for a path that may not exist: `None` when it is gone, so a
-/// save that expected a file cannot succeed against a deleted one.
-fn current_revision(path: &Path) -> Option<u64> {
-    if !path.is_file() {
-        return None;
+/// A revision token from bytes: a nonzero integer below 2^53.
+///
+/// The token crosses JSON through the browser and back (the editor remembers it
+/// from a load and replays it as a save's `expect`), so it must be an integer a
+/// JS Number represents exactly — that stops at 2^53. A larger token would be
+/// rounded on the round-trip and never equal the server's value, turning every
+/// autosave into a false conflict. Truncating FNV to its top 53 bits keeps
+/// collisions negligible for change detection. 0 is reserved as the "no file"
+/// sentinel, so a real token is never 0.
+fn revision_token(bytes: &[u8]) -> u64 {
+    let t = fnv1a64(bytes) >> 11;
+    if t == 0 {
+        1
+    } else {
+        t
     }
-    let nanos = meta_modified_nanos(path);
-    (nanos != 0).then_some(nanos)
+}
+
+/// The revision token: a hash of the file's *contents*, not its mtime.
+///
+/// A revision is how Kupu detects that the agent rewrote the file underneath an
+/// unsaved draft. An mtime-based token looks tempting but is not portable: on
+/// filesystems with coarse mtime granularity (some Linux mounts report whole
+/// seconds), a save and the agent's edit landing back-to-back share one mtime,
+/// the token does not move, and the save silently destroys the agent's work —
+/// the exact race the token exists to catch. Content does not have that problem:
+/// same bytes mean the file is genuinely unchanged (so an autosave is a no-op,
+/// never a false conflict), and any edit — however fast, on any filesystem —
+/// moves the token. Every endpoint that hands a revision out must go through
+/// here so the browser's token round-trips (`GET /api/doc` → save's `expect`).
+///
+/// `None` when the file is gone or unreadable, so a save that expected a file
+/// cannot succeed against a deleted one.
+fn revision_of(path: &Path) -> Option<u64> {
+    Some(revision_token(&std::fs::read(path).ok()?))
+}
+
+/// The token for content that is about to be written, computed from the bytes
+/// rather than re-reading the file — used by `write`/`create` right after the
+/// rename, where the value is already in hand.
+fn revision_of_content(content: &str) -> u64 {
+    revision_token(content.as_bytes())
 }
 
 #[cfg(test)]
@@ -539,20 +572,21 @@ mod tests {
     }
 
     #[test]
-    fn list_and_read_agree_on_the_revision_scale() {
-        // The sidebar may carry a token from `list` straight into a save's
-        // `expect`. If one endpoint spoke seconds and the other nanoseconds,
-        // every such save would raise a false conflict forever.
+    fn read_and_revision_agree_on_the_token() {
+        // The browser loads a document (getting `read`'s token), polls
+        // `/api/doc/rev` (getting `revision`'s), and replays the token as a
+        // save's `expect`. If those two ever disagreed, the poll would see a
+        // phantom change or a plain save would raise a false conflict.
         let dir = sandbox();
         let _g = Guard(dir.clone());
         std::fs::write(dir.join("a.md"), "текст\n").unwrap();
 
-        let listed = list(&dir).unwrap().remove(0).mtime;
-        let (_, read) = read(&dir, "a.md").unwrap();
-        assert_eq!(listed, read, "list and read must hand out the same token");
+        let (_, from_read) = read(&dir, "a.md").unwrap();
+        let from_poll = revision(&dir, "a.md").unwrap();
+        assert_eq!(from_read, from_poll, "read and revision must agree on the token");
 
-        // And a save carrying the listed token must be accepted.
-        assert!(write(&dir, "a.md", "текст 2\n", Some(listed)).is_ok());
+        // And a save carrying that token must be accepted.
+        assert!(write(&dir, "a.md", "текст 2\n", Some(from_read)).is_ok());
     }
 
     #[test]
