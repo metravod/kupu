@@ -1,4 +1,4 @@
-//! Zori MD — a markdown editor with a chat sidecar.
+//! Kupu — a markdown editor with a chat sidecar.
 //!
 //! One folder of markdown files on the left, one conversation with a CLI agent
 //! on the right. Highlight a passage and it becomes context for the next
@@ -16,7 +16,7 @@ use clap::Parser;
 
 #[derive(Parser)]
 #[command(
-    name = "zmd",
+    name = "kupu",
     about = "Markdown editor with a chat sidecar backed by a local CLI agent (via zori)."
 )]
 struct Args {
@@ -25,11 +25,11 @@ struct Args {
     #[arg(long, default_value = ".")]
     dir: PathBuf,
     /// Where per-conversation state (transcripts, session handles, artifacts)
-    /// is written. Defaults to `<dir>/.zori-md/runs` for new document folders.
+    /// is written. Defaults to `<dir>/.kupu/runs` for new document folders.
     #[arg(long)]
     runs: Option<PathBuf>,
     /// Address to bind. Loopback only unless you know what you are doing: the
-    /// server has no auth, it only checks Host/Origin (see `zori_md::server`).
+    /// server has no auth, it only checks Host/Origin (see `kupu::server`).
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
     #[arg(long, default_value_t = 8791)]
@@ -57,12 +57,14 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("{} is not a directory", docs_root.display());
     }
     let runs_root = args.runs.unwrap_or_else(|| {
-        let current = docs_root.join(".zori-md/runs");
-        let legacy = docs_root.join(".sumi/runs");
-        if !current.exists() && legacy.is_dir() {
-            legacy
-        } else {
-            current
+        let current = docs_root.join(".kupu/runs");
+        let legacy = [".zori-md/runs", ".sumi/runs"]
+            .map(|p| docs_root.join(p))
+            .into_iter()
+            .find(|p| p.is_dir());
+        match legacy {
+            Some(legacy) if !current.exists() => legacy,
+            _ => current,
         }
     });
     std::fs::create_dir_all(&runs_root)
@@ -72,5 +74,5 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .with_context(|| format!("bad bind address {}:{}", args.host, args.port))?;
 
-    zori_md::server::serve(docs_root, runs_root, bind).await
+    kupu::server::serve(docs_root, runs_root, bind).await
 }

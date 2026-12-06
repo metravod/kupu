@@ -309,9 +309,9 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
 
     let listener = tokio::net::TcpListener::bind(bind)
         .await
-        .with_context(|| format!("binding {bind} — is another Zori MD already running there?"))?;
+        .with_context(|| format!("binding {bind} — is another Kupu already running there?"))?;
     println!(
-        "Zori MD on http://{bind}  (documents: {})",
+        "Kupu on http://{bind}  (documents: {})",
         docs_root.display()
     );
     axum::serve(listener, app)

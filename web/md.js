@@ -191,5 +191,5 @@ const MD = (() => {
 })();
 /*MD-END*/
 
-// Zori MD: expose the renderer to the browser and to the node test.
+// Kupu: expose the renderer to the browser and to the node test.
 globalThis.MD = MD;

@@ -400,7 +400,7 @@ function renderTurns(turns, suggestions, error, harness, excerpt) {
     const d = document.createElement('div');
     d.className = 'turn ' + t.role;
     const who = document.createElement('div'); who.className = 'who';
-    who.textContent = t.role === 'human' ? 'ты' : (t.role === 'agent' ? [t.harness || harness, t.model].filter(Boolean).join(' · ') : 'Zori MD');
+    who.textContent = t.role === 'human' ? 'ты' : (t.role === 'agent' ? [t.harness || harness, t.model].filter(Boolean).join(' · ') : 'Kupu');
     const body = document.createElement('div'); body.className = 'body';
     if (t.role === 'agent') { body.classList.add('md'); body.innerHTML = MD.render(t.text); }
     else if (t.role === 'human' && t.text.startsWith('Файл: ') && t.text.includes('\nЗапрос: ')) {
@@ -415,7 +415,7 @@ function renderTurns(turns, suggestions, error, harness, excerpt) {
   if (error) {
     const d = document.createElement('div');
     d.className = 'turn system';
-    const who = document.createElement('div'); who.className = 'who'; who.textContent = 'Zori MD';
+    const who = document.createElement('div'); who.className = 'who'; who.textContent = 'Kupu';
     const body = document.createElement('div'); body.className = 'body';
     body.textContent = error;
     d.append(who, body);

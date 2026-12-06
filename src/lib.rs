@@ -1,4 +1,4 @@
-//! Zori MD — a markdown editor with a chat sidecar.
+//! Kupu — a markdown editor with a chat sidecar.
 //!
 //! The engine is borrowed, not copied: a conversation with a CLI agent is a
 //! one-node flow driven by [`zori::runner::TrackedRun`] and observed through

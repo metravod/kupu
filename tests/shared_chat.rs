@@ -6,14 +6,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use zori_md::chat::{ChatSpec, ChatView, Chats, Excerpt};
+use kupu::chat::{ChatSpec, ChatView, Chats, Excerpt};
 use tokio::time::{sleep, timeout};
 
 fn fake_cli(dir: &Path, env_key: &str, reply: &str) {
     let path = dir.join(env_key);
     fs::write(
         &path,
-        format!("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$ZORI_MD_TEST_ARGS\"\n{reply}\n"),
+        format!("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$KUPU_TEST_ARGS\"\n{reply}\n"),
     )
     .unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -41,16 +41,16 @@ async fn one_chat_carries_history_across_models_harnesses_and_restart() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("zori-md-handoff-{}-{nonce}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kupu-handoff-{}-{nonce}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let runs = dir.join("runs");
     let captured = dir.join("args");
-    std::env::set_var("ZORI_MD_TEST_ARGS", &captured);
+    std::env::set_var("KUPU_TEST_ARGS", &captured);
     fake_cli(
         &dir,
         "ZORI_CODDY_BIN",
         r#"while [ "$#" -ge 2 ]; do
-  if [ "$1" = "-prompt-file" ]; then cat "$2" >> "$ZORI_MD_TEST_ARGS"; break; fi
+  if [ "$1" = "-prompt-file" ]; then cat "$2" >> "$KUPU_TEST_ARGS"; break; fi
   shift
 done
 echo 'Первый ответ'"#,
@@ -58,7 +58,7 @@ echo 'Первый ответ'"#,
     fake_cli(
         &dir,
         "ZORI_CODEX_BIN",
-        r#"cat >> "$ZORI_MD_TEST_ARGS"
+        r#"cat >> "$KUPU_TEST_ARGS"
 echo '{"type":"thread.started","thread_id":"fixture"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Другой ответ"}}'
 echo '{"type":"turn.completed"}'"#,
@@ -67,7 +67,7 @@ echo '{"type":"turn.completed"}'"#,
         &dir,
         "ZORI_OPENCODE_BIN",
         r#"while [ "$#" -ge 2 ]; do
-  if [ "$1" = "--file" ]; then cat "$2" >> "$ZORI_MD_TEST_ARGS"; break; fi
+  if [ "$1" = "--file" ]; then cat "$2" >> "$KUPU_TEST_ARGS"; break; fi
   shift
 done
 echo '{"type":"text","sessionID":"session-test","part":{"type":"text","text":"Ответ OpenCode"}}'"#,

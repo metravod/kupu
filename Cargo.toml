@@ -1,16 +1,17 @@
 [package]
-name = "zori-md"
+name = "kupu"
 version = "0.1.0"
 edition = "2021"
 description = "A plain markdown editor with a chat sidecar: highlight a passage, ask a CLI agent about it, let it edit the document."
 license = "MIT"
+repository = "https://github.com/metravod/kupu"
 
 [[bin]]
-name = "zmd"
+name = "kupu"
 path = "src/main.rs"
 
 [dependencies]
-# Zori MD is a thin layer: the document, the UI, and the editing contract are
+# Kupu is a thin layer: the document, the UI, and the editing contract are
 # ours; running a CLI agent, its session, and the state spine come from zori.
 # Pinned to a release tag: zori's internals move between releases, so the
 # engine is bumped by hand when a new zori feature is worth it (D9).

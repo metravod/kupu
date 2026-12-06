@@ -32,13 +32,13 @@ use zori::state::{Emitter, Role, RunState, TaskNode, TaskStatus};
 
 /// The first model session, also the only node in pre-handoff chat snapshots.
 pub const NODE: &str = "chat";
-const CHAT_FLOW: &str = "zori-md-chat";
+const CHAT_FLOW: &str = "kupu-chat";
 
 /// What the agent is told, every turn. Kept short and imperative in Russian,
 /// matching zori's own protocol style: it is the last thing the model reads
 /// before answering, so it must define what a valid reply *is*.
 pub const PROTOCOL: &str = "\
-Ты — редактор текста в Zori MD. Работай с markdown-файлом, указанным в сообщении.
+Ты — редактор текста в Kupu. Работай с markdown-файлом, указанным в сообщении.
 
 Если просят изменить текст, сразу внеси правку своими инструментами без дополнительного \
 подтверждения. Редактор подсветит изменения, и автор сможет принять или откатить каждое.
@@ -249,9 +249,9 @@ pub fn failure_note(node: &zori::state::TaskNode) -> Option<String> {
                 .unwrap_or_default();
             Some(format!("агент упал{code}: {body}"))
         }
-        // Set on restart for a chat that was mid-turn when Zori MD stopped.
+        // Set on restart for a chat that was mid-turn when Kupu stopped.
         TaskStatus::Stale => Some(
-            "ход был прерван перезапуском Zori MD — можно продолжить тем же полем ввода".to_string(),
+            "ход был прерван перезапуском Kupu — можно продолжить тем же полем ввода".to_string(),
         ),
         _ => None,
     }
@@ -685,7 +685,7 @@ impl Chats {
                 );
                 continue;
             };
-            if !matches!(snap.flow_name.as_str(), CHAT_FLOW | "sumi-chat") {
+            if !matches!(snap.flow_name.as_str(), CHAT_FLOW | "zori-md-chat" | "sumi-chat") {
                 continue;
             }
             let flow_text = match std::fs::read_to_string(&snap.flow_path) {

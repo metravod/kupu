@@ -596,6 +596,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kupu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "axum",
+ "clap",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zori",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1318,19 +1333,4 @@ dependencies = [
  "tokio",
  "tower-http",
  "ureq",
-]
-
-[[package]]
-name = "zori-md"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "axum",
- "clap",
- "futures-util",
- "serde",
- "serde_json",
- "tokio",
- "zori",
 ]
