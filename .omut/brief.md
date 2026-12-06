@@ -21,7 +21,8 @@ by: devin/claude-opus-5.5
 
 ## Where it lives
 - [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-06
-- Релиза и пакета нет; установка — `cargo install --git https://github.com/metravod/kupu`.
+- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0`. Либо `cargo install --git https://github.com/metravod/kupu`.
+- [Релиз v0.1.0](https://github.com/metravod/kupu/releases) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.1.0 --repo metravod/kupu · seen 2026-12-06
 
 ## Now
 Отдельный проект, сливать с zori не планируем (D9). Зависимость на zori
@@ -56,5 +57,7 @@ Markdown оформляется при наборе. В Chromium провере�
   См. [thread](threads/live-inline-review.md).
 - Поднимать тег zori вручную, когда нужна новая возможность движка (D9).
 - `cargo fmt` расходится с кодом в `src/chat.rs`/`tests/shared_chat.rs` (старые места).
-- CI на оба набора тестов (репозиторий уже есть, CI нет).
+- CI на оба набора тестов по пушам и PR. Релизный [release.yml](../.github/workflows/release.yml)
+  прогоняет fmt-agnostic clippy, Rust- и web-тесты по тегу `v*` перед сборкой, но
+  отдельного CI на `push`/`pull_request` (как `ci.yml` у zori) пока нет.
 - Автосейв черновика (сейчас сохранение только по ⌘S).

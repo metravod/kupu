@@ -1,5 +1,6 @@
 # Журнал
 
+- 2026-12-06 · coddy/claude-sonnet-4.5 · Установка из Homebrew по образцу zori: release.yml собирает по тегу `v*` четыре архива (mac/linux × arm/intel) + SHA256SUMS, в тапе metravod/homebrew-tap генератор формулы + workflow; README чинит `--version` через clap. Релизный прогон вскрыл настоящий баг — токен конфликта был mtime и терял правку агента на Linux (coarse mtime); переведён на хеш контента (FNV-1a, усечён до 53 бит под JSON/JS). Релиз v0.1.0 зелёный, `brew install metravod/tap/kupu` + `brew test` + `kupu --version` прошли с чистой установки → [release.yml](../.github/workflows/release.yml)
 - 2026-12-06 · devin/claude-opus-5.5 · Проект переименован в Kupu (пакет, команда, папка `.kupu/runs`), добавлен LICENSE, опубликован на GitHub → [D10](decisions.md)
 - 2026-12-06 · devin/claude-opus-5.5 · Решено не сливать с zori; зависимость на zori закреплена на `v0.5.2`, починена сборка и гонка в `shared_chat` → [D9](decisions.md)
 - 2026-11-21 · codex/gpt-6 · Редактор переименован в Zori MD, команда запуска — `zmd`. Проверены запуск, восстановление диалога из прежней версии, Rust- и JS-тесты → [D8](decisions.md).
