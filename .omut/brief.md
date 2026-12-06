@@ -20,8 +20,8 @@ by: devin/claude-opus-5.5
 папки, контракт редактирования, UI (`web/index.html`).
 
 ## Where it lives
-Локальный git-репозиторий, первый коммит `3419b1d`.
-Ни репозитория на хостинге, ни релиза, ни пакета пока нет.
+- [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-06
+- Релиза и пакета нет; установка — `cargo install --git https://github.com/metravod/kupu`.
 
 ## Now
 Отдельный проект, сливать с zori не планируем (D9). Зависимость на zori
