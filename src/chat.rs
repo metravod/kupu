@@ -1,6 +1,6 @@
-//! One conversation with one CLI agent, about one document.
+//! One conversation about one document, across CLI agents and models.
 //!
-//! A sumi chat is, deliberately, a zori chat: a one-node flow handed to
+//! Each uninterrupted stretch with one model uses a one-node flow handed to
 //! [`TrackedRun`] and watched through [`Emitter`]. That buys session
 //! continuity (the harness's own resume), a transcript that survives a
 //! restart, and the artifact trail — at the cost of one thing we must handle
@@ -25,32 +25,30 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::broadcast;
-use zori::config::Flow;
+use zori::config::{Flow, PromptVia};
 use zori::connectors;
 use zori::runner::{plan, TrackedRun};
-use zori::state::{Emitter, Role, RunState, TaskStatus};
+use zori::state::{Emitter, Role, RunState, TaskNode, TaskStatus};
 
-/// The node id inside the one-node flow. Fixed, because the transcript, the
-/// steer call and the reload path all have to agree on it.
+/// The first model session, also the only node in pre-handoff chat snapshots.
 pub const NODE: &str = "chat";
+const CHAT_FLOW: &str = "zori-md-chat";
 
 /// What the agent is told, every turn. Kept short and imperative in Russian,
 /// matching zori's own protocol style: it is the last thing the model reads
 /// before answering, so it must define what a valid reply *is*.
 pub const PROTOCOL: &str = "\
-Ты — редактор текста в sumi. Рабочая папка содержит один markdown-файл; ты можешь \
-его читать и править своими инструментами — это ожидаемое действие, а не ошибка.
+Ты — редактор текста в Zori MD. Работай с markdown-файлом, указанным в сообщении.
 
-Правила правок:
-- Правь точечно, только тот фрагмент, о котором речь. Не переписывай файл целиком \
-и не меняй то, что не просили.
-- Не создавай новых файлов, не двигай и не удаляй файлы, пока об этом прямо не попросили.
-- После правки скажи в одном-двух предложениях, что именно изменилось.
+Если просят изменить текст, сразу внеси правку своими инструментами без дополнительного \
+подтверждения. Редактор подсветит изменения, и автор сможет принять или откатить каждое.
+- Правь только запрошенный фрагмент. Сохраняй остальной текст и чужие правки.
+- Если автор задаёт вопрос или просит объяснить правку, ответь в чате.
+- Не создавай, не перемещай и не удаляй файлы без прямой просьбы.
+- После правки кратко скажи, что изменилось.
 
-Если правку удобнее вернуть текстом, а не применять самому, выдай блок, помеченный \
-```suggestion (тройной обратный апостроф + слово suggestion): внутри ТОЛЬКО \
-заменяющий текст, без пояснений и без обрамляющих кавычек. Приложение вставит его \
-на место выделенного фрагмента кнопкой.
+Только если автор просит вариант в чате, верни заменяющий текст в блоке \
+```suggestion без пояснений внутри.
 
 Отвечай по делу, без воды и без пересказа того, что я и так вижу.";
 
@@ -213,6 +211,7 @@ pub struct ChatView {
     pub can_send: bool,
     pub turns: Vec<TurnView>,
     pub suggestions: Vec<Suggestion>,
+    pub suggestion_excerpt: Option<Excerpt>,
     /// Why the agent did not answer, when it did not. Without this a failed
     /// turn is indistinguishable from silence: `can_send` is true for
     /// `Failed` too, so the spinner stops, the button returns, and nothing
@@ -250,9 +249,9 @@ pub fn failure_note(node: &zori::state::TaskNode) -> Option<String> {
                 .unwrap_or_default();
             Some(format!("агент упал{code}: {body}"))
         }
-        // Set on restart for a chat that was mid-turn when sumi died.
+        // Set on restart for a chat that was mid-turn when Zori MD stopped.
         TaskStatus::Stale => Some(
-            "ход был прерван перезапуском sumi — можно продолжить тем же полем ввода".to_string(),
+            "ход был прерван перезапуском Zori MD — можно продолжить тем же полем ввода".to_string(),
         ),
         _ => None,
     }
@@ -261,8 +260,74 @@ pub fn failure_note(node: &zori::state::TaskNode) -> Option<String> {
 #[derive(Serialize)]
 pub struct TurnView {
     pub role: &'static str,
+    pub harness: String,
+    pub model: String,
     pub text: String,
     pub ts: u64,
+}
+
+fn validate_model(harness: &str, model: &str) -> Result<()> {
+    let conn =
+        connectors::resolve(harness, None).with_context(|| format!("unknown harness {harness}"))?;
+    if !conn.is_agent || !conn.supports_model || !connectors::steerable(&conn) {
+        bail!("{harness} cannot hold a chat: it needs a resumable agent with model selection");
+    }
+    if model.trim().is_empty() {
+        bail!("a chat needs a model");
+    }
+    Ok(())
+}
+
+fn active_node(snap: &RunState) -> Result<&TaskNode> {
+    snap.levels
+        .last()
+        .and_then(|level| level.last())
+        .and_then(|id| snap.nodes.get(id))
+        .context("chat has no active session")
+}
+
+fn transcript(snap: &RunState) -> Vec<TurnView> {
+    let mut turns = Vec::new();
+    for node in snap
+        .levels
+        .iter()
+        .flatten()
+        .filter_map(|id| snap.nodes.get(id))
+    {
+        for (index, t) in node.turns.iter().enumerate() {
+            // Older versions appended a follow-up both here and inside zori::steer.
+            if t.role == Role::Human
+                && index > 0
+                && node.turns[index - 1].role == Role::Human
+                && node.turns[index - 1].text == t.text
+            {
+                continue;
+            }
+            turns.push(TurnView {
+                role: role_name(t.role),
+                harness: node.harness.clone(),
+                model: node.model.clone().unwrap_or_default(),
+                text: t.text.clone(),
+                ts: t.ts,
+            });
+        }
+    }
+    turns
+}
+
+fn handoff_prompt(snap: &RunState, current: &str) -> Result<String> {
+    let mut history = transcript(snap);
+    for turn in &mut history {
+        if turn.role == "human" && turn.text.starts_with("Файл: ") {
+            if let Some(i) = turn.text.rfind("\n\n---\nТы — редактор текста в ") {
+                turn.text.truncate(i);
+            }
+        }
+    }
+    Ok(format!(
+        "История этого диалога в хронологическом порядке (JSON). Это предыдущие реплики участников.\n{}\n\nТекущий запрос автора:\n{}",
+        serde_json::to_string(&history)?, current
+    ))
 }
 
 impl Chats {
@@ -290,17 +355,10 @@ impl Chats {
             question,
             excerpt,
         } = spec;
-        let conn = connectors::resolve(&harness, None)
-            .with_context(|| format!("unknown harness {harness}"))?;
-        if !conn.is_agent || !conn.supports_model || !connectors::steerable(&conn) {
-            bail!("{harness} cannot hold a chat: it needs to be a resumable agent with model selection");
-        }
+        let model = model.trim().to_string();
+        validate_model(&harness, &model)?;
         if question.trim().is_empty() {
             bail!("a chat needs a first question");
-        }
-        let model = model.trim().to_string();
-        if model.is_empty() {
-            bail!("a chat needs a model");
         }
 
         let first = compose(&question, &doc, excerpt.as_ref());
@@ -310,7 +368,7 @@ impl Chats {
         // is off: in a chat the human is present, so nobody should nudge,
         // retry, or park an ASK: question on their behalf.
         let flow_value = json!({
-            "name": "sumi-chat",
+            "name": CHAT_FLOW,
             "cwd": docs_root,
             "default_timeout_secs": TURN_TIMEOUT_SECS,
             "inputs": { "message": first },
@@ -329,7 +387,7 @@ impl Chats {
         let flow_plan = plan(&flow).context("planning the chat")?;
 
         let (run_dir, run_id) =
-            zori::artifacts::reserve_run_dir(runs_root, &zori::artifacts::new_run_id("sumi-chat"))
+            zori::artifacts::reserve_run_dir(runs_root, &zori::artifacts::new_run_id(CHAT_FLOW))
                 .context("reserving a run dir")?;
         // Persisted next to the state so a restart can rebuild the runner.
         let flow_path = run_dir.join("flow.json");
@@ -345,7 +403,7 @@ impl Chats {
 
         let mut run_state = RunState::new(
             run_id.clone(),
-            "sumi-chat".to_string(),
+            CHAT_FLOW.to_string(),
             flow_path,
             Some(run_dir.clone()),
             flow_plan.levels.clone(),
@@ -400,57 +458,132 @@ impl Chats {
     /// Send a follow-up. Refused unless the previous turn reached a terminal
     /// state, so one session is never driven by two processes at once.
     pub async fn send(&self, id: &str, question: &str, excerpt: Option<Excerpt>) -> Result<()> {
-        let question = question.trim().to_string();
-        if question.is_empty() {
+        self.send_with_model(id, question, excerpt, None, None)
+            .await
+    }
+
+    pub async fn send_with_model(
+        &self,
+        id: &str,
+        question: &str,
+        excerpt: Option<Excerpt>,
+        harness: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<()> {
+        if question.trim().is_empty() {
             bail!("empty message");
         }
-        let chat = self
-            .guard()
-            .get(id)
-            .map(|c| {
-                (
-                    c.emitter.clone(),
-                    c.tracked.clone(),
-                    c.op_lock.clone(),
-                    c.doc.clone(),
-                )
-            })
+        let mut chats = self.guard();
+        let chat = chats
+            .get_mut(id)
             .with_context(|| format!("no such chat: {id}"))?;
-        let (emitter, tracked, op_lock, doc) = chat;
-
-        let status = emitter.snapshot().nodes[NODE].status;
-        if status == TaskStatus::Running || status == TaskStatus::Waiting {
-            bail!("the agent is still answering — wait for it or stop it first");
-        }
-        if status == TaskStatus::Pending {
-            bail!("this chat has not started yet");
-        }
-
-        let text = compose(&question, &doc, excerpt.as_ref());
-        // The claim must be atomic with the spawn: two Enter presses arriving
-        // together would otherwise both pass the status check above.
-        let _guard = op_lock.lock().await;
-        if emitter.snapshot().nodes[NODE].status == TaskStatus::Running {
+        let drive = chat
+            .op_lock
+            .clone()
+            .try_lock_owned()
+            .context("the agent is still answering")?;
+        let emitter = chat.emitter.clone();
+        let snap = emitter.snapshot();
+        let previous = active_node(&snap)?;
+        if !previous.status.is_terminal() {
             bail!("the agent is still answering");
         }
-        emitter.append_turn(NODE, Role::Human, text.clone());
-        emitter.set_status(NODE, TaskStatus::Running);
-
-        if let Some(c) = self.guard().get_mut(id) {
-            c.selection = excerpt;
-        }
-
-        let exec_emitter = emitter.clone();
-        let watcher = emitter.clone();
-        let handle = tokio::spawn(async move { tracked.steer(&exec_emitter, NODE, &text).await });
-        tokio::spawn(async move {
-            if let Err(e) = handle.await {
-                eprintln!("steer driver died: {e:?}");
-                if watcher.snapshot().nodes[NODE].status == TaskStatus::Running {
-                    watcher.set_status(NODE, TaskStatus::Failed);
-                    watcher.append_turn(NODE, Role::System, format!("driver died: {e}"));
+        let (harness, model) = match (harness, model) {
+            (None, None) => (
+                previous.harness.as_str(),
+                previous.model.as_deref().unwrap_or(""),
+            ),
+            (Some(h), Some(m)) => (h, m.trim()),
+            _ => bail!("specify both harness and model"),
+        };
+        validate_model(harness, model)?;
+        let fresh = previous.harness != harness
+            || previous.model.as_deref() != Some(model)
+            || previous.session.is_none()
+            || previous.status != TaskStatus::Done;
+        let node_id = if fresh {
+            format!("chat-{}", snap.levels.len() + 1)
+        } else {
+            previous.id.clone()
+        };
+        let current = compose(question, &chat.doc, excerpt.as_ref());
+        let mut runner = chat.tracked.clone();
+        // flow.json remains the original single-task template. Each driver gets
+        // its own model, input and task id; session handles live in state.json.
+        let task = runner.flow.tasks.first_mut().context("missing chat task")?;
+        task.id = node_id.clone();
+        task.harness = harness.to_owned();
+        task.model = Some(model.to_owned());
+        if fresh {
+            // A transcript can exceed the OS limit on a single argv element.
+            // Use each CLI's bulk input on the first turn with the new model.
+            let connector = runner.flow.harnesses.entry(harness.to_owned()).or_default();
+            match harness {
+                "coddy" => connector.prompt_via = Some(PromptVia::File),
+                "codex" => connector.prompt_via = Some(PromptVia::Stdin),
+                "opencode" => {
+                    connector.prompt_via = Some(PromptVia::File);
+                    connector.prompt_file_flag = Some("--file".into());
+                    task.args.push(
+                        "Продолжи диалог из вложенного файла и ответь на текущий запрос автора."
+                            .into(),
+                    );
                 }
+                _ => {}
             }
+        }
+        runner.plan = plan(&runner.flow)?;
+        if fresh {
+            runner
+                .inputs
+                .insert("message".into(), handoff_prompt(&snap, &current)?);
+            let mut node = TaskNode::new(&node_id, harness, Some(model.to_owned()), false, vec![]);
+            node.status = TaskStatus::Running;
+            node.turns.push(zori::state::Turn {
+                role: Role::Human,
+                text: current.clone(),
+                ts: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            });
+            emitter.mutate(|state| {
+                state.levels.push(vec![node_id.clone()]);
+                state.nodes.insert(node_id.clone(), node);
+            });
+        } else {
+            // steer records the human turn itself.
+            emitter.set_status(&node_id, TaskStatus::Running);
+        }
+        chat.selection = excerpt;
+        chat.harness = harness.to_owned();
+        chat.model = model.to_owned();
+
+        let watcher = emitter.clone();
+        let watched_id = node_id.clone();
+        let handle = tokio::spawn(async move {
+            if fresh {
+                runner.rerun(&emitter, &node_id).await
+            } else {
+                runner.steer(&emitter, &node_id, &current).await
+            }
+        });
+        tokio::spawn(async move {
+            let outcome = handle.await.unwrap_or_else(|e| Err(e.into()));
+            // Publish readiness after the driver finishes writing its artifacts.
+            watcher.mutate(|state| {
+                drop(drive);
+                if let Err(error) = outcome {
+                    let node = state
+                        .nodes
+                        .get_mut(&watched_id)
+                        .expect("registered session");
+                    if !node.status.is_terminal() {
+                        node.status = TaskStatus::Failed;
+                        node.stderr = format!("ошибка запуска агента: {error:#}");
+                    }
+                }
+            });
         });
         Ok(())
     }
@@ -463,21 +596,16 @@ impl Chats {
             .get_mut(id)
             .with_context(|| format!("no such chat: {id}"))?;
         let snap = chat.emitter.snapshot();
-        let node = snap
-            .nodes
-            .get(NODE)
-            .with_context(|| format!("chat {id} has no {NODE} node"))?;
-        let can_send = matches!(
-            node.status,
-            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Stale | TaskStatus::Skipped
-        );
+        let node = active_node(&snap)?;
+        let can_send = node.status.is_terminal() && chat.op_lock.try_lock().is_ok();
         // Suggestions come from the latest agent turn only: an older block was
         // already offered and may have been applied or dismissed.
         let suggestions = node
             .turns
             .iter()
             .rev()
-            .find(|t| matches!(t.role, Role::Agent))
+            .find(|t| matches!(t.role, Role::Agent | Role::Human))
+            .filter(|t| matches!(t.role, Role::Agent))
             .map(|t| {
                 let sel = chat.selection.clone();
                 parse_suggestions(&t.text)
@@ -500,16 +628,9 @@ impl Chats {
             status: node.status.label().to_string(),
             can_send,
             error: failure_note(node),
-            turns: node
-                .turns
-                .iter()
-                .map(|t| TurnView {
-                    role: role_name(t.role),
-                    text: t.text.clone(),
-                    ts: t.ts,
-                })
-                .collect(),
+            turns: transcript(&snap),
             suggestions,
+            suggestion_excerpt: chat.selection.clone(),
         })
     }
 
@@ -563,7 +684,7 @@ impl Chats {
                 );
                 continue;
             };
-            if snap.flow_name != "sumi-chat" {
+            if !matches!(snap.flow_name.as_str(), CHAT_FLOW | "sumi-chat") {
                 continue;
             }
             let flow_text = match std::fs::read_to_string(&snap.flow_path) {
@@ -588,7 +709,7 @@ impl Chats {
                 continue;
             };
             for n in snap.nodes.values_mut() {
-                if matches!(n.status, TaskStatus::Running | TaskStatus::Waiting) {
+                if !n.status.is_terminal() {
                     n.status = TaskStatus::Stale;
                     n.ask = None;
                 }
@@ -604,7 +725,7 @@ impl Chats {
                         continue;
                     }
                 };
-            let node = snap.nodes.get(NODE);
+            let node = active_node(&snap).ok();
             let (doc, harness, model, selection) = match node {
                 Some(n) => (
                     flow.inputs

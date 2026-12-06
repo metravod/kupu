@@ -17,7 +17,7 @@
 //!   GET  /api/chats?doc=         ids of the live chats about a document
 //!   GET  /api/chats/:id          transcript + can_send
 //!   GET  /api/chats/:id/events   SSE stream of RunState snapshots
-//!   POST /api/chats/:id/send {question,excerpt?}            next turn
+//!   POST /api/chats/:id/send {question,excerpt?,harness?,model?}  next turn
 //!   DELETE /api/chats/:id        forget a chat (transcript stays on disk)
 //!   GET  /api/harnesses          which CLI agents can hold a chat
 //!   GET  /api/harnesses/:id/models   selectable models (?refresh=1)
@@ -56,7 +56,6 @@ use crate::chat::{ChatSpec, Chats, Excerpt};
 use crate::docs;
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const MD_JS: &str = include_str!("../web/md.js");
 
 /// Model lists are cached: listing codex/opencode models spawns a CLI, which
 /// must not happen on every keystroke of a dropdown opening. Same 60 s window
@@ -241,7 +240,60 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
 
     let app = Router::new()
         .route("/", get(index))
-        .route("/md.js", get(md_js))
+        .route(
+            "/md.js",
+            get(|| async { script(include_str!("../web/md.js")) }),
+        )
+        .route(
+            "/review.mjs",
+            get(|| async { script(include_str!("../web/review.mjs")) }),
+        )
+        .route(
+            "/diff.js",
+            get(|| async { script(include_str!("../web/vendor/diff-8.0.4.min.js")) }),
+        )
+        .route(
+            "/codemirror.js",
+            get(|| async {
+                script(include_str!(
+                    "../web/vendor/codemirror-5.65.20/codemirror.js"
+                ))
+            }),
+        )
+        .route(
+            "/codemirror.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/vendor/codemirror-5.65.20/codemirror.css"),
+                )
+            }),
+        )
+        .route(
+            "/live-markdown.mjs",
+            get(|| async { script(include_str!("../web/live-markdown.mjs")) }),
+        )
+        .route(
+            "/vendor/lezer-markdown-1.8.1.mjs",
+            get(|| async { script(include_str!("../web/vendor/lezer-markdown-1.8.1.mjs")) }),
+        )
+        .route(
+            "/manuscript.mjs",
+            get(|| async { script(include_str!("../web/manuscript.mjs")) }),
+        )
+        .route(
+            "/editor.js",
+            get(|| async { script(include_str!("../web/editor.js")) }),
+        )
+        .route(
+            "/editor.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/editor.css"),
+                )
+            }),
+        )
         .route("/api/docs", get(list_docs))
         .route("/api/doc", get(read_doc).post(save_doc))
         .route("/api/doc/rev", get(doc_rev))
@@ -257,9 +309,9 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
 
     let listener = tokio::net::TcpListener::bind(bind)
         .await
-        .with_context(|| format!("binding {bind} — is another sumi already running there?"))?;
+        .with_context(|| format!("binding {bind} — is another Zori MD already running there?"))?;
     println!(
-        "sumi on http://{bind}  (documents: {})",
+        "Zori MD on http://{bind}  (documents: {})",
         docs_root.display()
     );
     axum::serve(listener, app)
@@ -280,7 +332,7 @@ async fn index() -> impl IntoResponse {
     )
 }
 
-async fn md_js() -> impl IntoResponse {
+fn script(body: &'static str) -> impl IntoResponse {
     (
         [
             (
@@ -289,7 +341,7 @@ async fn md_js() -> impl IntoResponse {
             ),
             (axum::http::header::CACHE_CONTROL, "no-store"),
         ],
-        MD_JS,
+        body,
     )
 }
 
@@ -311,7 +363,7 @@ async fn read_doc(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (content, mtime) = docs::read(&state.docs_root, &q.path)?;
     Ok(Json(
-        json!({ "path": q.path, "content": content, "mtime": mtime }),
+        json!({ "path": q.path, "content": content, "mtime": mtime, "rev": mtime.to_string() }),
     ))
 }
 
@@ -320,7 +372,9 @@ async fn doc_rev(
     Query(q): Query<PathQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mtime = docs::revision(&state.docs_root, &q.path)?;
-    Ok(Json(json!({ "path": q.path, "mtime": mtime })))
+    Ok(Json(
+        json!({ "path": q.path, "mtime": mtime, "rev": mtime.to_string() }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -331,14 +385,25 @@ struct SaveReq {
     /// refused (409) instead of silently discarding the agent's edit.
     #[serde(default)]
     expect: Option<u64>,
+    /// Lossless browser revision. Nanoseconds exceed JavaScript integer precision.
+    expect_rev: Option<String>,
 }
 
 async fn save_doc(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SaveReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mtime = docs::write(&state.docs_root, &req.path, &req.content, req.expect)?;
-    Ok(Json(json!({ "path": req.path, "mtime": mtime })))
+    let expect = req
+        .expect_rev
+        .as_deref()
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid revision".into()))?
+        .or(req.expect);
+    let mtime = docs::write(&state.docs_root, &req.path, &req.content, expect)?;
+    Ok(Json(
+        json!({ "path": req.path, "mtime": mtime, "rev": mtime.to_string() }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -351,7 +416,9 @@ async fn create_doc(
     Json(req): Json<CreateReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mtime = docs::create(&state.docs_root, &req.path)?;
-    Ok(Json(json!({ "path": req.path, "mtime": mtime })))
+    Ok(Json(
+        json!({ "path": req.path, "mtime": mtime, "rev": mtime.to_string() }),
+    ))
 }
 
 async fn start_chat(
@@ -390,6 +457,8 @@ async fn get_chat(
 #[derive(Deserialize)]
 struct SendReq {
     question: String,
+    harness: Option<String>,
+    model: Option<String>,
     #[serde(default)]
     excerpt: Option<Excerpt>,
 }
@@ -399,7 +468,16 @@ async fn send_to_chat(
     AxPath(id): AxPath<String>,
     Json(req): Json<SendReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    state.chats.send(&id, &req.question, req.excerpt).await?;
+    state
+        .chats
+        .send_with_model(
+            &id,
+            &req.question,
+            req.excerpt,
+            req.harness.as_deref(),
+            req.model.as_deref(),
+        )
+        .await?;
     Ok(Json(json!({ "ok": true })))
 }
 

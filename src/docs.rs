@@ -1,7 +1,7 @@
-//! The document side of sumi: one folder of markdown files, and the rules for
+//! The document side of Zori MD: one folder of markdown files, and the rules for
 //! touching it.
 //!
-//! The folder handed to `sumi --dir` is both the library the operator writes
+//! The folder handed to `zmd --dir` is both the library the operator writes
 //! in and the working directory the agent is pinned to, so every path coming
 //! from the browser is untrusted and must be confined to that folder. The
 //! confinement lives here, in one place, rather than in each handler.
@@ -81,8 +81,8 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf> {
         match part {
             Component::Normal(name) => {
                 let name = name.to_string_lossy();
-                if name.starts_with('.') && name.len() > 1 && name.contains(".sumi") {
-                    // .sumi/ holds per-conversation state; not for editing.
+                if name == ".zori-md" || (name.starts_with('.') && name.contains(".sumi")) {
+                    // Both names are reserved for saved chats.
                     bail!("reserved directory: {rel}");
                 }
             }
@@ -205,7 +205,7 @@ pub fn read(root: &Path, rel: &str) -> Result<(String, u64)> {
     // something to paper over with lossy conversion (it would corrupt the file
     // on the next save).
     let text = String::from_utf8(bytes)
-        .with_context(|| format!("{rel} is not valid UTF-8 — sumi edits text files only"))?;
+        .with_context(|| format!("{rel} is not valid UTF-8 — Zori MD edits text files only"))?;
     Ok((text, meta_modified_nanos(&path)))
 }
 
@@ -244,7 +244,7 @@ pub fn write(root: &Path, rel: &str, content: &str, expect: Option<u64>) -> Resu
         }
     }
     let tmp = path.with_extension(format!(
-        "{}.sumi-tmp",
+        "{}.zori-md-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("md")
     ));
     std::fs::write(&tmp, content).with_context(|| format!("writing {}", tmp.display()))?;
@@ -290,7 +290,7 @@ fn nanos_since_epoch(when: SystemTime) -> u64 {
 
 /// The revision token: nanoseconds since the epoch.
 ///
-/// Nanoseconds, not seconds, on purpose. A revision is how sumi detects that
+/// Nanoseconds, not seconds, on purpose. A revision is how Zori MD detects that
 /// the agent rewrote the file underneath an unsaved draft; whole-second
 /// resolution would miss an edit landing in the same second as our last save
 /// — exactly the race that loses work, and the common one, since an agent
@@ -323,7 +323,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "sumi-docs-{}-{}-{}",
+            "zori-md-docs-{}-{}-{}",
             std::process::id(),
             now_secs(),
             N.fetch_add(1, Ordering::Relaxed)
@@ -391,6 +391,7 @@ mod tests {
         let _g = Guard(dir.clone());
         std::fs::create_dir_all(dir.join(".sumi/runs")).unwrap();
         assert!(confine(&dir, ".sumi/runs/x.json").is_err());
+        assert!(confine(&dir, ".zori-md/runs/x.json").is_err());
     }
 
     #[test]

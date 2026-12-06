@@ -13,8 +13,8 @@
 // and a URL is only made clickable for http(s)/mailto.
 
 const MD = (() => {
-  const FENCE = /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)[ \t]*$/;
-  const HEAD = /^(#{1,6})[ \t]+(.*)$/;
+  const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+  const HEAD = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/;
   const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
   const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
   const TASK = /^\[([ xX])\][ \t]+/;
@@ -140,26 +140,31 @@ const MD = (() => {
     return '<' + (ordered ? 'ol' : 'ul') + '>' + out + '</' + (ordered ? 'ol' : 'ul') + '>';
   }
 
-  function blocks(text) {
+  function blocks(text, sourceLines = false) {
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     let out = '', para = [], fence = null, fenceLang = '', fenceBody = [];
-    const flush = () => { if (para.length) { out += '<p>' + inline(para.join('\n')) + '</p>'; para = []; } };
+    const flush = () => {
+      if (!para.length) return;
+      const html = inline(para.join('\n'));
+      out += '<p>' + (sourceLines ? html.replace(/<br>/g, '<span class="prose-break" aria-hidden="true"></span>') : html) + '</p>';
+      para = [];
+    };
     const code = () => '<pre' + (fenceLang ? ' data-lang="' + esc(fenceLang) + '"' : '') +
       '><code>' + esc(fenceBody.join('\n')) + '</code></pre>';
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (fence !== null) {
         const e = FENCE.exec(line);
-        if (e && e[2][0] === fence[0] && e[2].length >= fence.length) { out += code(); fence = null; fenceLang = ''; fenceBody = []; }
+        if (e && e[2][0] === fence[0] && e[2].length >= fence.length && !e[3].trim()) { out += code(); fence = null; fenceLang = ''; fenceBody = []; }
         else fenceBody.push(line);
         continue;
       }
       const f = FENCE.exec(line);
-      if (f) { flush(); fence = f[2]; fenceLang = f[3] || ''; fenceBody = []; continue; }
+      if (f) { flush(); fence = f[2]; fenceLang = f[3].trim().split(/\s+/)[0]; fenceBody = []; continue; }
       if (!line.trim()) { flush(); continue; }
       if (HR.test(line)) { flush(); out += '<hr>'; continue; }
       const h = HEAD.exec(line);
-      if (h) { flush(); out += '<h' + h[1].length + '>' + inline(h[2]) + '</h' + h[1].length + '>'; continue; }
+      if (h) { flush(); out += '<h' + h[1].length + (sourceLines ? ' data-line="' + i + '"' : '') + '>' + inline((h[2] || '').replace(/\s+#+\s*$/, '')) + '</h' + h[1].length + '>'; continue; }
       if (/^ {0,3}>/.test(line)) {
         flush();
         const body = [];
@@ -167,8 +172,8 @@ const MD = (() => {
         out += '<blockquote>' + blocks(body.join('\n')) + '</blockquote>';
         i--; continue;
       }
-      if (isTable(lines, i)) { const [html, next] = table(lines, i); out += html; i = next - 1; continue; }
-      if (ITEM.test(line)) { const [html, next] = listBlock(lines, i); out += html; i = next - 1; continue; }
+      if (isTable(lines, i)) { flush(); const [html, next] = table(lines, i); out += html; i = next - 1; continue; }
+      if (ITEM.test(line)) { flush(); const [html, next] = listBlock(lines, i); out += html; i = next - 1; continue; }
       para.push(line);
     }
     if (fence !== null) out += code();          // unterminated fence: still show the code
@@ -177,14 +182,14 @@ const MD = (() => {
   }
 
   return {
-    render(text) {
+    render(text, sourceLines = false) {
       const t = text == null ? '' : String(text);
       if (!t.trim()) return '';
-      return '<div class="md">' + blocks(t) + '</div>';
+      return '<div class="md">' + blocks(t, sourceLines) + '</div>';
     },
   };
 })();
 /*MD-END*/
 
-// sumi: expose the renderer to the browser and to the node test.
+// Zori MD: expose the renderer to the browser and to the node test.
 globalThis.MD = MD;

@@ -1,12 +1,16 @@
 [package]
-name = "sumi"
+name = "zori-md"
 version = "0.1.0"
 edition = "2021"
 description = "A plain markdown editor with a chat sidecar: highlight a passage, ask a CLI agent about it, let it edit the document."
 license = "MIT"
 
+[[bin]]
+name = "zmd"
+path = "src/main.rs"
+
 [dependencies]
-# sumi is a thin layer: the document, the UI, and the editing contract are
+# Zori MD is a thin layer: the document, the UI, and the editing contract are
 # ours; running a CLI agent, its session, and the state spine come from zori.
 # Deliberately a path dependency — the plan is to merge the two into one
 # project later, so a shared engine beats a copied one.

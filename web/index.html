@@ -1,535 +1,94 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sumi — редактор и чат</title>
-<style>
-  :root {
-    --bg: #14151a; --panel: #1b1d24; --panel-2: #21242c; --line: #2c303a;
-    --fg: #e6e8ee; --dim: #8b92a3; --accent: #7aa2f7; --ok: #9ece6a;
-    --warn: #e0af68; --err: #f7768e; --sel: #2f3a55;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+<meta name="theme-color" content="#131820">
+<script>
+try {
+  if (localStorage.getItem('sumi.theme') === 'light') {
+    document.documentElement.dataset.theme = 'light';
+    document.querySelector('meta[name="theme-color"]').content = '#f7f8fa';
   }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    background: var(--bg); color: var(--fg); font: 14px/1.55 -apple-system, system-ui, sans-serif;
-    display: flex; flex-direction: column; overflow: hidden;
-  }
-  header {
-    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
-    background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto;
-  }
-  header h1 { font-size: 13px; margin: 0; font-weight: 600; letter-spacing: .04em; color: var(--dim); }
-  main { flex: 1; display: flex; min-height: 0; }
-
-  /* ---- files ---- */
-  #files {
-    width: 210px; flex: 0 0 auto; border-right: 1px solid var(--line);
-    background: var(--panel); overflow-y: auto; padding: 6px;
-  }
-  #files button {
-    display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg);
-    padding: 5px 7px; border-radius: 5px; cursor: pointer; font: inherit; font-size: 13px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  #files button:hover { background: var(--panel-2); }
-  #files button.on { background: var(--sel); }
-  #files .dirty::after { content: " •"; color: var(--warn); }
-  #newdoc { margin: 4px 6px 8px; font-size: 12px; color: var(--dim); background: none; border: 0; cursor: pointer; padding: 0; text-align: left; }
-  #newdoc:hover { color: var(--accent); }
-
-  /* ---- editor ---- */
-  #editor { flex: 1; display: flex; flex-direction: column; min-width: 200px; }
-  #bar {
-    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
-    border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; color: var(--dim);
-  }
-  #bar .grow { flex: 1; }
-  #save { color: var(--fg); }
-  #save.busy { color: var(--dim); }
-  #dirty { color: var(--warn); }
-  #text {
-    flex: 1; width: 100%; resize: none; border: 0; outline: none; background: var(--bg);
-    color: var(--fg); font: 14px/1.6 var(--mono); padding: 14px 16px; tab-size: 2;
-  }
-  #preview { flex: 1; overflow-y: auto; padding: 14px 18px; display: none; }
-  body.preview #text { display: none; }
-  body.preview #preview { display: block; }
-
-  /* ---- chat ---- */
-  #chat { width: 46%; min-width: 320px; max-width: 760px; flex: 0 0 auto; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
-  #cfg { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); align-items: center; }
-  select, input[type=text] {
-    background: var(--panel-2); color: var(--fg); border: 1px solid var(--line);
-    border-radius: 5px; padding: 4px 6px; font: inherit; font-size: 12px;
-  }
-  #log { flex: 1; overflow-y: auto; padding: 10px 12px; }
-  .turn { margin-bottom: 12px; }
-  .turn .who { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin-bottom: 3px; }
-  .turn.human .body { white-space: pre-wrap; color: var(--dim); font-size: 13px; border-left: 2px solid var(--line); padding-left: 9px; }
-  .turn.system .body { color: var(--warn); font-size: 12px; }
-  .turn.agent .body { border-left: 2px solid var(--sel); padding-left: 9px; }
-  .body.md :is(h1,h2,h3,h4) { font-size: 1em; margin: .7em 0 .3em; }
-  .body.md p { margin: .4em 0; }
-  .body.md pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; }
-  .body.md code { font: 12.5px/1.5 var(--mono); }
-  .body.md table { border-collapse: collapse; }
-  .body.md :is(td,th) { border: 1px solid var(--line); padding: 3px 7px; }
-  .body.md blockquote { margin: .4em 0; padding-left: 9px; border-left: 2px solid var(--line); color: var(--dim); }
-
-  .sugg { border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); padding: 8px 10px; margin-top: 6px; }
-  .sugg pre { margin: 0 0 7px; white-space: pre-wrap; font: 12.5px/1.5 var(--mono); color: var(--fg); }
-  .sugg .row { display: flex; gap: 7px; }
-
-  #ask { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 8px 10px; background: var(--panel); }
-  #chip {
-    display: none; font-size: 11px; color: var(--accent); background: var(--panel-2);
-    border: 1px solid var(--line); border-radius: 11px; padding: 2px 9px; margin-bottom: 6px;
-    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  #chip.on { display: block; }
-  #q { width: 100%; resize: none; min-height: 54px; background: var(--bg); color: var(--fg);
-       border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; font: inherit; outline: none; }
-  #q:focus { border-color: var(--accent); }
-  #row { display: flex; gap: 7px; margin-top: 7px; align-items: center; }
-  button.act {
-    background: var(--accent); color: #10131c; border: 0; border-radius: 6px; padding: 6px 13px;
-    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
-  }
-  button.act:disabled { opacity: .45; cursor: default; }
-  button.ghost { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
-  button.ghost:hover { color: var(--fg); border-color: var(--dim); }
-  #status { font-size: 12px; color: var(--dim); margin-left: auto; }
-  #status.busy { color: var(--accent); }
-
-  /* ---- conflict banner ---- */
-  #conflict { display: none; flex: 0 0 auto; border-bottom: 1px solid var(--warn); background: rgba(224,175,104,.09); padding: 8px 12px; font-size: 13px; }
-  #conflict.on { display: block; }
-  #conflict .row { display: flex; gap: 7px; margin-top: 7px; }
-  #diff { font: 12px/1.5 var(--mono); white-space: pre-wrap; max-height: 150px; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; margin-top: 7px; color: var(--dim); }
-  .d-add { color: var(--ok); } .d-del { color: var(--err); }
-
-  #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--panel-2);
-           border: 1px solid var(--line); border-radius: 7px; padding: 7px 14px; font-size: 13px; opacity: 0;
-           transition: opacity .18s; pointer-events: none; }
-  #toast.on { opacity: 1; }
-  #toast.err { border-color: var(--err); color: var(--err); }
-
-  @media (max-width: 860px) {
-    main { flex-direction: column; }
-    #files { width: auto; max-height: 100px; }
-    #chat { width: auto; max-width: none; min-height: 45%; border-left: 0; border-top: 1px solid var(--line); }
-  }
-</style>
+} catch {}
+</script>
+<title>Zori MD — редактор текста</title>
+<link rel="stylesheet" href="/codemirror.css">
+<link rel="stylesheet" href="/editor.css">
 </head>
 <body>
-<header>
-  <h1>SUMI</h1>
-  <select id="harness" title="агент"></select>
-  <select id="model" title="модель"></select>
-  <button class="ghost" id="reload-models" title="обновить список моделей">↻</button>
-  <span class="grow"></span>
-  <button class="ghost" id="toggle-preview" title="⌘P">просмотр</button>
-  <button class="ghost" id="save" title="⌘S">сохранить</button>
-</header>
-
-<div id="conflict">
-  <b>Файл изменился на диске</b> — агент правил его, пока у тебя были несохранённые правки.
-  <div id="diff"></div>
-  <div class="row">
-    <button class="ghost" id="take-agent">взять вариант агента</button>
-    <button class="ghost" id="keep-mine">оставить мой</button>
-    <button class="ghost" id="save-copy">сохранить копией</button>
-  </div>
-</div>
-
 <main>
-  <nav id="files"><button id="newdoc">+ новый документ</button></nav>
-
-  <section id="editor">
-    <div id="bar">
-      <span id="docname">—</span>
-      <span id="dirty"></span>
-      <span class="grow"></span>
-      <span id="pos"></span>
-    </div>
-    <textarea id="text" spellcheck="false" placeholder="# Начни с заголовка…"></textarea>
-    <div id="preview" class="md"></div>
-  </section>
-
-  <aside id="chat">
-    <div id="log"></div>
-    <div id="ask">
-      <div id="chip"></div>
-      <textarea id="q" placeholder="Вопрос агенту. Enter — отправить, Shift+Enter — новая строка."></textarea>
-      <div id="row">
-        <button class="act" id="send">Отправить</button>
-        <button class="ghost" id="newchat" title="закрыть текущий диалог">новый диалог</button>
-        <span id="status"></span>
+<div class="workspace">
+<header class="masthead">
+  <span class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Zori MD</span>
+  <details id="library"><summary>Документы <span class="chevron">⌄</span></summary>
+    <nav id="files" class="popover" aria-label="Документы"><button id="newdoc">＋ Новый документ</button></nav>
+  </details>
+  <div class="tools">
+    <details id="writing-tools"><summary>Текст <span class="chevron">⌄</span></summary>
+      <div class="popover writing-tools">
+        <button id="bold" disabled type="button">Полужирный <kbd></kbd></button>
+        <button id="italic" disabled type="button">Курсив <kbd></kbd></button>
+        <button id="focus-mode" type="button">Режим фокуса</button>
+        <button id="source-mode" type="button" aria-pressed="false">Исходный Markdown</button>
+        <nav id="outline" aria-label="Заголовки документа" hidden><h2>Заголовки</h2><div></div></nav>
+      </div>
+    </details>
+    <button id="toggle-preview" aria-pressed="false" title="Режим чтения (⌘/Ctrl P)">Чтение</button>
+    <button id="theme-toggle" aria-label="Переключить тему" title="Переключить тему"></button>
+    <button id="chat-toggle" aria-expanded="true" aria-controls="chat">Чат</button>
+  </div>
+</header>
+  <section id="editor" aria-labelledby="docname">
+    <div id="paper-head">
+      <div class="folio"><span class="file-icon" aria-hidden="true"></span><span id="filepath">Документы</span><button id="leave-focus" hidden>Выйти из фокуса <kbd>Esc</kbd></button></div>
+      <h1 id="docname">Новый текст</h1>
+      <div class="byline">
+        <button id="review-count" hidden></button>
+        <button id="accept-all" hidden>Подтвердить всё</button>
       </div>
     </div>
+    <div id="conflict" hidden>
+      <strong>Две правки в одном месте</strong>
+      <p>На диске появилась другая версия. Ваш черновик открыт в редакторе.</p>
+      <pre id="diff"></pre>
+      <div class="row"><button id="take-agent">Взять с диска</button><button id="keep-mine">Оставить мой</button><button id="save-copy">Сохранить мой копией</button></div>
+    </div>
+    <div id="sheet">
+      <div id="text"></div>
+      <div id="preview" class="md"></div>
+      <button id="first-doc" hidden>＋ Создать документ</button>
+    </div>
+    <footer><span id="word-count"></span><span id="dirty" role="status"></span>
+      <button id="save" title="Сохранить (⌘/Ctrl S)">Сохранить</button></footer>
+  </section>
+</div>
+  <aside id="chat" aria-label="Чат с агентом">
+    <div id="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="chat"
+      aria-label="Ширина консоли" title="Перетащите границу или нажимайте стрелки ← →"></div>
+    <div class="agent-pickers">
+      <select id="harness" aria-label="Харнесс" title="Харнесс" disabled><option value="">Харнесс</option></select>
+      <select id="model" aria-label="Модель" title="Модель" disabled><option value="">Модель</option></select>
+    </div>
+    <div id="log" aria-live="polite"></div>
+    <form id="ask">
+      <div id="status" role="status"></div>
+      <div id="chip"></div>
+      <div class="prompt"><span aria-hidden="true">›</span>
+        <textarea id="q" rows="1" aria-label="Сообщение агенту" placeholder="Написать агенту…"></textarea>
+        <button id="send" type="submit" title="Отправить (Enter)" aria-label="Отправить">↵</button></div>
+      <div class="command-info"><span>Shift + Enter · новая строка</span>
+        <button id="newchat" type="button" title="Новый диалог" aria-label="Новый диалог">＋</button>
+        <button id="close-chat" type="button" title="Свернуть чат" aria-label="Свернуть чат">×</button>
+      </div>
+    </form>
   </aside>
 </main>
-
-<div id="toast"></div>
-<script src="/md.js"></script>
-<script type="module">
-const $ = s => document.querySelector(s);
-const el = { files: $('#files'), text: $('#text'), preview: $('#preview'), docname: $('#docname'),
-  dirty: $('#dirty'), pos: $('#pos'), log: $('#log'), q: $('#q'), send: $('#send'), status: $('#status'),
-  chip: $('#chip'), harness: $('#harness'), model: $('#model'), save: $('#save'), conflict: $('#conflict'),
-  diff: $('#diff'), toast: $('#toast') };
-
-// The whole client state. `rev` is the revision we last synced with the disk;
-// sending it as `expect` on save is what turns a silent overwrite into a 409.
-const st = { doc: null, rev: 0, dirty: false, chat: null, canSend: true, excerpt: null, agentText: null };
-
-const api = {
-  async get(url) { const r = await fetch(url); if (!r.ok) throw await errOf(r); return r.json(); },
-  async post(url, body) {
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw await errOf(r); return r.json();
-  },
-  async del(url) { const r = await fetch(url, { method: 'DELETE' }); if (!r.ok) throw await errOf(r); return r.json(); },
-};
-async function errOf(r) {
-  let msg = r.statusText;
-  try { msg = (await r.json()).error || msg; } catch {}
-  const e = new Error(msg); e.status = r.status; return e;
-}
-let toastTimer;
-function toast(msg, isErr) {
-  el.toast.textContent = msg;
-  el.toast.className = 'on' + (isErr ? ' err' : '');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.toast.className = ''; }, isErr ? 5200 : 2200);
-}
-
-// ---------------------------------------------------------------- files ----
-async function loadFiles() {
-  const { docs } = await api.get('/api/docs');
-  el.files.querySelectorAll('button[data-path]').forEach(b => b.remove());
-  const frag = document.createDocumentFragment();
-  for (const d of docs) {
-    const b = document.createElement('button');
-    b.dataset.path = d.path;
-    b.textContent = d.path;
-    if (d.path === st.doc) b.classList.add('on');
-    b.onclick = () => openDoc(d.path);
-    frag.appendChild(b);
-  }
-  el.files.insertBefore(frag, $('#newdoc'));
-}
-
-$('#newdoc').onclick = async () => {
-  const name = prompt('Имя нового документа (без расширения):');
-  if (!name) return;
-  const path = /\.mdx?$/.test(name) ? name : name + '.md';
-  try {
-    await api.post('/api/doc/create', { path });
-    await loadFiles();
-    openDoc(path);
-  } catch (e) { toast(e.message, true); }
-};
-
-async function openDoc(path) {
-  if (st.dirty && !confirm('Есть несохранённые правки. Всё равно открыть другой документ?')) return;
-  try {
-    const d = await api.get('/api/doc?path=' + encodeURIComponent(path));
-    st.doc = path; st.rev = d.mtime; st.dirty = false; st.agentText = null;
-    el.text.value = d.content;
-    el.docname.textContent = path;
-    el.dirty.textContent = '';
-    el.conflict.classList.remove('on');
-    el.preview.innerHTML = MD.render(d.content);
-    el.files.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.path === path));
-    history.replaceState(null, '', '#' + encodeURIComponent(path));
-    // A document can have a live conversation; resume it rather than start fresh.
-    const { ids } = await api.get('/api/chats?doc=' + encodeURIComponent(path));
-    st.chat = ids.length ? ids[ids.length - 1] : null;
-    el.log.innerHTML = '';
-    if (st.chat) connect(st.chat);
-    else setStatus('');
-    el.text.focus();
-  } catch (e) { toast(e.message, true); }
-}
-
-function setDirty(v) {
-  st.dirty = v;
-  el.dirty.textContent = v ? '● не сохранено' : '';
-  const b = el.files.querySelector(`button[data-path="${CSS.escape(st.doc)}"]`);
-  if (b) b.classList.toggle('dirty', v);
-}
-
-async function save() {
-  if (!st.doc) { toast('Нет открытого документа', true); return; }
-  el.save.classList.add('busy');
-  try {
-    const r = await api.post('/api/doc', { path: st.doc, content: el.text.value, expect: st.rev });
-    st.rev = r.mtime; setDirty(false);
-    toast('сохранено');
-  } catch (e) {
-    if (e.status === 409) return showConflict();   // the agent wrote in between
-    toast(e.message, true);
-  } finally { el.save.classList.remove('busy'); }
-}
-
-// ------------------------------------------------------- agent edits ----
-// The agent edits the file with its own tools, so the browser cannot be told
-// about it: we poll the revision. If our copy is clean, adopt silently; if it
-// has unsaved edits, refuse to choose for the operator and show a diff.
-async function poll() {
-  if (!st.doc || st.conflict.classList.contains('on')) return;
-  let rev;
-  try { rev = (await api.get('/api/doc/rev?path=' + encodeURIComponent(st.doc))).mtime; }
-  catch { return; }
-  if (rev === st.rev) return;
-  if (!st.dirty) {
-    const d = await api.get('/api/doc?path=' + encodeURIComponent(st.doc));
-    st.rev = d.mtime; el.text.value = d.content; el.preview.innerHTML = MD.render(d.content);
-    toast('агент изменил файл');
-  } else {
-    showConflict();
-  }
-}
-
-async function showConflict() {
-  try {
-    const d = await api.get('/api/doc?path=' + encodeURIComponent(st.doc));
-    st.agentText = d.content;
-    el.diff.innerHTML = renderDiff(el.text.value, d.content);
-    el.conflict.classList.add('on');
-  } catch (e) { toast(e.message, true); }
-}
-
-// A line-level diff: trim the common prefix and suffix, show the rest. Enough
-// for "what did the agent touch" without shipping a diff library.
-function renderDiff(a, b) {
-  const A = a.split('\n'), B = b.split('\n');
-  let p = 0; while (p < A.length && p < B.length && A[p] === B[p]) p++;
-  let s = 0; while (s < A.length - p && s < B.length - p && A[A.length - 1 - s] === B[B.length - 1 - s]) s++;
-  const out = [];
-  const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  for (let i = Math.max(0, p - 2); i < p; i++) out.push('  ' + esc(A[i]));
-  for (let i = p; i < A.length - s; i++) out.push('<span class="d-del">- ' + esc(A[i]) + '</span>');
-  for (let i = p; i < B.length - s; i++) out.push('<span class="d-add">+ ' + esc(B[i]) + '</span>');
-  for (let i = A.length - s; i < Math.min(A.length, A.length - s + 2); i++) out.push('  ' + esc(A[i]));
-  return out.join('\n') || '<span style="color:var(--dim)">различий в тексте нет — изменились только метки времени</span>';
-}
-
-$('#take-agent').onclick = () => {
-  if (st.agentText === null) return;
-  el.text.value = st.agentText;
-  el.preview.innerHTML = MD.render(st.agentText);
-  setDirty(false); el.conflict.classList.remove('on');
-  poll(); toast('принят вариант агента');
-};
-$('#keep-mine').onclick = () => { el.conflict.classList.remove('on'); toast('оставлен твой вариант (не сохранён)'); };
-$('#save-copy').onclick = async () => {
-  const path = st.doc.replace(/\.mdx?$/, '') + '.agent-' + Date.now() + '.md';
-  try {
-    await api.post('/api/doc', { path, content: el.text.value });
-    el.conflict.classList.remove('on'); setDirty(false);
-    await loadFiles(); toast('твоя копия: ' + path);
-  } catch (e) { toast(e.message, true); }
-};
-
-// -------------------------------------------------------------- chat ----
-function setStatus(msg, busy) { el.status.textContent = msg; el.status.classList.toggle('busy', !!busy); }
-
-function excerptNow() {
-  const { selectionStart: s, selectionEnd: e } = el.text;
-  const text = el.text.value.slice(s, e);
-  if (!text.trim()) return null;
-  return { text, start: s, end: e };
-}
-
-// Highlight is context, not a hidden state: it is always visible in the chip,
-// so a question is never silently asked about a stale selection.
-function refreshChip() {
-  const ex = excerptNow();
-  st.excerpt = ex;
-  if (!ex) { el.chip.classList.remove('on'); return; }
-  el.chip.textContent = 'выделено ' + ex.text.length + ' симв: ' + ex.text.trim().slice(0, 70).replace(/\s+/g, ' ');
-  el.chip.classList.add('on');
-}
-
-el.text.addEventListener('select', refreshChip);
-el.text.addEventListener('keyup', e => { if (e.shiftKey || e.metaKey || e.altKey) refreshChip(); });
-el.text.addEventListener('mouseup', refreshChip);
-el.text.addEventListener('click', refreshChip);
-
-function renderTurns(turns, suggestions, error) {
-  el.log.innerHTML = '';
-  for (const t of turns) {
-    const d = document.createElement('div');
-    d.className = 'turn ' + t.role;
-    const who = document.createElement('div'); who.className = 'who';
-    who.textContent = t.role === 'human' ? 'ты' : (t.role === 'agent' ? el.harness.value : 'sumi');
-    const body = document.createElement('div'); body.className = 'body';
-    if (t.role === 'agent') { body.classList.add('md'); body.innerHTML = MD.render(t.text); }
-    else body.textContent = t.text;
-    d.append(who, body);
-    el.log.appendChild(d);
-  }
-  // A failed turn would otherwise be silent: can_send is true for a failure
-  // too, so the spinner stops and the button returns with no explanation.
-  if (error) {
-    const d = document.createElement('div');
-    d.className = 'turn system';
-    const who = document.createElement('div'); who.className = 'who'; who.textContent = 'sumi';
-    const body = document.createElement('div'); body.className = 'body';
-    body.textContent = error;
-    d.append(who, body);
-    el.log.appendChild(d);
-  }
-  for (const s of suggestions || []) el.log.appendChild(suggestionCard(s));
-  el.log.scrollTop = el.log.scrollHeight;
-}
-
-function suggestionCard(s) {
-  const box = document.createElement('div'); box.className = 'sugg';
-  const pre = document.createElement('pre'); pre.textContent = s.replacement;
-  const row = document.createElement('div'); row.className = 'row';
-  const apply = document.createElement('button'); apply.className = 'act'; apply.textContent = 'вставить в выделение';
-  apply.onclick = () => {
-    // Offsets come from the selection the question was asked about. If the
-    // document shrank since, those offsets point past its end — then ask
-    // before pasting into the current selection instead of guessing.
-    if (s.end > el.text.value.length) {
-      if (!confirm('С момента вопроса текст изменился. Вставить в выделение сейчас?')) return;
-      const ex = excerptNow();
-      if (!ex) { toast('Сначала выдели текст, куда вставить', true); return; }
-      insertAt(ex.start, ex.end, s.replacement);
-      return;
-    }
-    insertAt(s.start, s.end, s.replacement);
-  };
-  const copy = document.createElement('button'); copy.className = 'ghost'; copy.textContent = 'копировать';
-  copy.onclick = () => { navigator.clipboard.writeText(s.replacement); toast('скопировано'); };
-  row.append(apply, copy);
-  box.append(pre, row);
-  return box;
-}
-function preLooksLikeReplacement(v, s) { return v.slice(s.start, s.end).length > 0; }
-function insertAt(start, end, text) {
-  const v = el.text.value;
-  el.text.value = v.slice(0, start) + text + v.slice(end);
-  el.text.selectionStart = el.text.selectionEnd = start + text.length;
-  setDirty(true); el.preview.innerHTML = MD.render(el.text.value);
-  el.text.focus(); toast('вставлено');
-}
-
-let source = null;
-function connect(id) {
-  if (source) source.close();
-  st.chat = id;
-  source = new EventSource('/api/chats/' + encodeURIComponent(id) + '/events');
-  source.addEventListener('chat', e => {
-    const v = JSON.parse(e.data);
-    st.canSend = v.can_send;
-    el.send.disabled = !v.can_send;
-    setStatus(v.can_send ? '' : 'агент думает…', !v.can_send);
-    renderTurns(v.turns, v.suggestions, v.error);
-  });
-  source.onerror = () => { setStatus('соединение потеряно, переподключаюсь…', true); };
-}
-
-async function send() {
-  const question = el.q.value.trim();
-  if (!question) return;
-  if (!st.doc) { toast('Сначала открой документ', true); return; }
-  if (!el.harness.value || !el.model.value) { toast('Выбери агента и модель', true); return; }
-  const excerpt = excerptNow();
-  el.q.value = '';
-  el.send.disabled = true;
-  try {
-    if (st.chat) {
-      await api.post('/api/chats/' + encodeURIComponent(st.chat) + '/send', { question, excerpt });
-    } else {
-      const { id } = await api.post('/api/chats', {
-        doc: st.doc, harness: el.harness.value, model: el.model.value, question, excerpt });
-      connect(id);
-    }
-    setStatus('агент думает…', true);
-  } catch (e) {
-    el.q.value = question;           // never eat the question
-    el.send.disabled = false;
-    setStatus('');
-    toast(e.message, true);
-  }
-}
-el.send.onclick = send;
-el.q.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-});
-$('#newchat').onclick = async () => {
-  if (st.chat) { try { await api.del('/api/chats/' + encodeURIComponent(st.chat)); } catch {} }
-  if (source) source.close();
-  st.chat = null; el.log.innerHTML = ''; setStatus(''); el.send.disabled = false;
-  toast('новый диалог');
-};
-
-// --------------------------------------------------------- harnesses ----
-async function loadHarnesses() {
-  const { harnesses } = await api.get('/api/harnesses');
-  const usable = harnesses.filter(h => h.usable);
-  el.harness.innerHTML = '';
-  for (const h of usable) {
-    const o = document.createElement('option'); o.value = h.id; o.textContent = h.id;
-    el.harness.appendChild(o);
-  }
-  if (!usable.length) { toast('Ни один CLI-агент не найден в PATH', true); return; }
-  el.harness.onchange = () => loadModels(false);
-  await loadModels(false);
-}
-
-async function loadModels(refresh) {
-  if (!el.harness.value) return;
-  setStatus('модели…');
-  try {
-    const r = await api.get('/api/harnesses/' + encodeURIComponent(el.harness.value) + '/models' + (refresh ? '?refresh=1' : ''));
-    const keep = el.model.value;
-    el.model.innerHTML = '';
-    for (const m of (r.models || [])) {
-      const o = document.createElement('option'); o.value = m; o.textContent = m;
-      el.model.appendChild(o);
-    }
-    if (r.default && [...el.model.options].some(o => o.value === r.default)) el.model.value = r.default;
-    else if ([...el.model.options].some(o => o.value === keep)) el.model.value = keep;
-  } catch (e) { toast(e.message, true); }
-  finally { setStatus(''); }
-}
-$('#reload-models').onclick = () => loadModels(true);
-
-// ------------------------------------------------------------ keys ----
-el.save.onclick = save;
-$('#toggle-preview').onclick = () => { document.body.classList.toggle('preview'); el.preview.innerHTML = MD.render(el.text.value); };
-document.addEventListener('keydown', e => {
-  const mod = e.metaKey || e.ctrlKey;
-  if (!mod) return;
-  if (e.key === 's') { e.preventDefault(); save(); }
-  if (e.key === 'p' && !e.shiftKey) { e.preventDefault(); $('#toggle-preview').click(); }
-});
-el.text.addEventListener('input', () => {
-  setDirty(true);
-  if (document.body.classList.contains('preview')) el.preview.innerHTML = MD.render(el.text.value);
-});
-el.text.addEventListener('keyup', () => {
-  const v = el.text.value.slice(0, el.text.selectionStart);
-  const line = v.split('\n').length, col = el.text.selectionStart - v.lastIndexOf('\n');
-  el.pos.textContent = `${line}:${col}`;
-});
-window.addEventListener('beforeunload', e => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } });
-
-// ------------------------------------------------------------ boot ----
-loadFiles();
-loadHarnesses();
-setInterval(poll, 2500);
-const initial = decodeURIComponent(location.hash.slice(1));
-if (initial) openDoc(initial);
-</script>
+<div id="review-menu" role="group" aria-label="Правка агента" hidden>
+  <div id="removed" hidden></div>
+  <div class="row"><button id="accept">Принять</button><button id="undo">Откатить</button><button id="discuss">Уточнить в чате</button></div>
+</div>
+<div id="toast" role="status"></div>
+<script src="/codemirror.js"></script><script src="/md.js"></script><script src="/diff.js"></script><script type="module" src="/editor.js"></script>
 </body>
 </html>

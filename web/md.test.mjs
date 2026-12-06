@@ -21,8 +21,8 @@ if (/document\.|innerHTML|window\./.test(src)) {
 const MD = eval(m[1] + '\nMD;');
 
 let failed = 0, passed = 0;
-function check(name, input, expect) {
-  const got = MD.render(input);
+function check(name, input, expect, sourceLines = false) {
+  const got = MD.render(input, sourceLines);
   if (got === expect) { passed++; return; }
   failed++;
   console.error(`FAIL ${name}\n  in:   ${JSON.stringify(input)}\n  got:  ${JSON.stringify(got)}\n  want: ${JSON.stringify(expect)}`);
@@ -76,6 +76,9 @@ has('suggestion fence renders as code, not raw html',
 // here so the extraction from zori cannot quietly change it.
 check('empty input is harmless', '', '');
 check('whitespace-only input is harmless', '   \n\t \n ', '');
+check('manuscript preview separates prose and locates headings by source line',
+  'Начало\nПродолжение\n\n~~~md example\n# внутри\n~~~\n  ## Глава ##',
+  '<div class="md"><p>Начало<span class="prose-break" aria-hidden="true"></span>Продолжение</p><pre data-lang="md"><code># внутри</code></pre><h2 data-line="6">Глава</h2></div>', true);
 {
   // The renderer is fed model output; it must not throw on odd input.
   const odd = ['\t\t\t', '```', '#'.repeat(200), '- '.repeat(500), '|'.repeat(300), '[]( )'];
