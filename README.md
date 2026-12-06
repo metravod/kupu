@@ -13,10 +13,20 @@
 контракт редактирования и интерфейс. Это отдельный проект: zori подключён с
 тега релиза и обновляется вручную.
 
+## Установка
+
+```sh
+brew install metravod/tap/kupu
+```
+
+Готовые бинарники для macOS и Linux (arm64 и x86_64) лежат в
+[GitHub Releases](https://github.com/metravod/kupu/releases) — сверь архив с
+`SHA256SUMS` и положи `kupu` на `PATH`. Либо собери из исходников:
+`cargo install --git https://github.com/metravod/kupu`.
+
 ## Запуск
 
 ```sh
-cargo install --git https://github.com/metravod/kupu
 kupu --dir ~/notes            # http://127.0.0.1:8791
 kupu --dir ~/notes --port 9000 --runs /tmp/notes-runs
 ```

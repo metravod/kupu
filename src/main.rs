@@ -17,6 +17,7 @@ use clap::Parser;
 #[derive(Parser)]
 #[command(
     name = "kupu",
+    version,
     about = "Markdown editor with a chat sidecar backed by a local CLI agent (via zori)."
 )]
 struct Args {
