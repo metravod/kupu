@@ -131,7 +131,9 @@ echo '{"type":"text","sessionID":"session-test","part":{"type":"text","text":"О
         loop {
             let snapshot =
                 fs::read_to_string(runs.join(&id).join("state.json")).unwrap_or_default();
-            if snapshot.contains("Другой ответ") {
+            let settled = serde_json::from_str::<zori::state::RunState>(&snapshot)
+                .is_ok_and(|state| state.nodes.values().all(|n| n.status.is_terminal()));
+            if settled && snapshot.contains("Другой ответ") {
                 break;
             }
             sleep(Duration::from_millis(10)).await;

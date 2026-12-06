@@ -538,7 +538,9 @@ impl Chats {
                 .inputs
                 .insert("message".into(), handoff_prompt(&snap, &current)?);
             let mut node = TaskNode::new(&node_id, harness, Some(model.to_owned()), false, vec![]);
-            node.status = TaskStatus::Running;
+            // zori claims the node itself and admits only a rerunnable status;
+            // `Stale` here means a restart-interrupted turn, so not that one.
+            node.status = TaskStatus::Stopped;
             node.turns.push(zori::state::Turn {
                 role: Role::Human,
                 text: current.clone(),
@@ -551,10 +553,9 @@ impl Chats {
                 state.levels.push(vec![node_id.clone()]);
                 state.nodes.insert(node_id.clone(), node);
             });
-        } else {
-            // steer records the human turn itself.
-            emitter.set_status(&node_id, TaskStatus::Running);
         }
+        // steer records the human turn itself; both paths claim the node, and
+        // the op_lock already holds the send gate shut until the turn settles.
         chat.selection = excerpt;
         chat.harness = harness.to_owned();
         chat.model = model.to_owned();
@@ -565,7 +566,7 @@ impl Chats {
             if fresh {
                 runner.rerun(&emitter, &node_id).await
             } else {
-                runner.steer(&emitter, &node_id, &current).await
+                runner.steer(&emitter, &node_id, &current, None).await
             }
         });
         tokio::spawn(async move {

@@ -1300,6 +1300,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zori"
 version = "0.5.2"
+source = "git+https://github.com/metravod/zori?tag=v0.5.2#26740e3d6b8014e7cae102faf72a159757c20918"
 dependencies = [
  "anyhow",
  "async-stream",
