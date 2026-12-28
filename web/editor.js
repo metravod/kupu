@@ -1,6 +1,8 @@
 import { manuscriptLayout } from './manuscript.mjs';
 import { liveMarkdown } from './live-markdown.mjs';
 import { reviewGroups, changes, singleChange, rebase, revert, baseline, merge } from './review.mjs';
+import { docHash, parseLocationHash } from './board.mjs';
+import { createBoardController } from './canvas.js';
 const $ = s => document.querySelector(s);
 const el = { files: $('#files'), text: $('#text'), preview: $('#preview'), docname: $('#docname'),
   dirty: $('#dirty'), log: $('#log'), q: $('#q'), send: $('#send'), status: $('#status'),
@@ -41,28 +43,99 @@ async function errOf(r) {
   const e = new Error(msg); e.status = r.status; return e;
 }
 let toastTimer;
-function toast(msg, isErr) {
-  el.toast.textContent = msg;
-  el.toast.className = 'on' + (isErr ? ' err' : '');
+function toast(msg, opts = false) {
+  const isErr = typeof opts === 'boolean' ? opts : !!opts?.isErr;
+  const actionLabel = typeof opts === 'object' ? opts?.actionLabel : null;
+  const onAction = typeof opts === 'object' ? opts?.onAction : null;
+  const duration = typeof opts === 'object' && opts?.duration ? opts.duration : (isErr ? 5200 : 2200);
+
+  const textSpan = document.createElement('span');
+  textSpan.textContent = msg;
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = actionLabel;
+    btn.onclick = () => {
+      clearTimeout(toastTimer);
+      el.toast.className = '';
+      onAction();
+    };
+    el.toast.replaceChildren(textSpan, btn);
+    el.toast.className = 'on has-action' + (isErr ? ' err' : '');
+  } else {
+    el.toast.replaceChildren(textSpan);
+    el.toast.className = 'on' + (isErr ? ' err' : '');
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.toast.className = ''; }, isErr ? 5200 : 2200);
+  toastTimer = setTimeout(() => { el.toast.className = ''; }, duration);
+}
+
+let currentHash = location.hash || '';
+function syncHash(nextHash, mode = 'push') {
+  currentHash = nextHash;
+  if (mode === 'none') return;
+  if (mode === 'replace') {
+    if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+  } else if (location.hash !== nextHash) {
+    history.pushState(null, '', nextHash);
+  }
+}
+function revertHash() {
+  const target = currentHash || (location.pathname + location.search);
+  if ((location.hash || '') !== currentHash) {
+    history.replaceState(null, '', target);
+  }
 }
 
 // ---------------------------------------------------------------- files ----
+let board;
+
+function syncLibrarySelection() {
+  const activeBoard = board?.getMode() !== 'doc' ? board?.getActiveBoardPath() : null;
+  $('#boards-list')?.querySelectorAll('[data-board-path]').forEach(b => {
+    b.classList.toggle('on', !!activeBoard && b.dataset.boardPath === activeBoard);
+  });
+  el.files.querySelectorAll('[data-path]').forEach(b => {
+    b.classList.toggle('on', !activeBoard && b.dataset.path === st.doc);
+  });
+  const splitBtn = $('#split-to-board');
+  if (splitBtn) splitBtn.hidden = !(board?.getMode() === 'doc' && st.doc);
+}
+
 async function loadFiles() {
-  const { docs } = await api.get('/api/docs');
+  const [{ docs }, { boards }] = await Promise.all([
+    api.get('/api/docs'),
+    api.get('/api/boards').catch(() => ({ boards: [] })),
+  ]);
+
+  const boardsList = $('#boards-list');
+  if (boardsList) {
+    const bFrag = document.createDocumentFragment();
+    for (const b of boards || []) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.boardPath = b.path;
+      btn.textContent = b.path === '.' ? 'Доска (корень)' : b.path;
+      btn.onclick = () => board.openBoard(b.path);
+      bFrag.appendChild(btn);
+    }
+    boardsList.replaceChildren(bFrag);
+  }
+
   el.files.querySelectorAll('button[data-path]').forEach(b => b.remove());
   const frag = document.createDocumentFragment();
   for (const d of docs) {
     const b = document.createElement('button');
+    b.type = 'button';
     b.dataset.path = d.path;
     b.textContent = d.path;
-    if (d.path === st.doc) b.classList.add('on');
     b.onclick = () => openDoc(d.path);
     frag.appendChild(b);
   }
   el.files.insertBefore(frag, $('#newdoc'));
-  return docs;
+  syncLibrarySelection();
+  return { docs, boards: boards || [] };
 }
 
 $('#newdoc').onclick = async () => {
@@ -76,36 +149,68 @@ $('#newdoc').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-async function openDoc(path) {
-  if (st.saving) return;
+$('#newboard').onclick = () => {
   $('#library').open = false;
-  if (st.doc === path) return;
-  if (st.dirty && !confirm('Открыть другой документ и оставить несохранённые изменения?')) return;
+  board.showCreateBoardDialog();
+};
+
+$('#split-to-board').onclick = async () => {
+  $('#library').open = false;
+  if (!st.doc) return;
+  if (st.conflict) { toast('Сначала выберите версию текста', true); return; }
+  if (st.dirty && !await save(true)) return;
+  if (st.conflict) return;
+  board.showCreateBoardDialog({ fromDoc: st.doc });
+};
+
+function clearOpenDoc() {
+  if (source) { source.close(); source = null; }
+  st.chat = null; sessionPair = null; st.doc = null; st.rev = null;
+  st.disk = ''; st.draft = ''; st.dirty = false; st.pending = [];
+  st.conflict = null; st.discussion = null;
+  el.conflict.hidden = true; el.dirty.textContent = '';
+}
+
+async function openDoc(path, opts = {}) {
+  if (st.saving) return false;
+  $('#library').open = false;
+  if (!opts.fromBoard && board?.getMode() !== 'doc') {
+    if (st.dirty && !confirm('Открыть другой документ и оставить несохранённые изменения?')) return false;
+  } else if (st.doc === path) {
+    return true;
+  } else if (st.dirty && !confirm('Открыть другой документ и оставить несохранённые изменения?')) {
+    return false;
+  }
   const current = ++generation;
   try {
     const d = await api.get('/api/doc?path=' + encodeURIComponent(path));
-    if (generation !== current) return;
-    if (source) source.close();
+    if (generation !== current) return false;
+    if (!opts.fromBoard && board?.getMode() !== 'doc') board.closeBoard();
+    if (source) { source.close(); source = null; }
     st.chat = null; sessionPair = null; st.doc = path; st.rev = d.rev; st.disk = normalize(d.content); st.discussion = null;
     st.pending = restoreReview(); st.conflict = null; el.conflict.hidden = true;
     setQuestion(''); el.log.replaceChildren(); setChatBusy(true); setStatus('');
     $('#first-doc').hidden = true; cm.setOption('readOnly', false);
     $('#bold').disabled = $('#italic').disabled = false;
-    el.docname.textContent = path.split('/').pop().replace(/\.mdx?$/i, '') || path;
+    const displayName = opts.cardTitle || path.split('/').pop().replace(/\.mdx?$/i, '') || path;
+    el.docname.textContent = displayName;
+    document.title = displayName + ' · Kupu';
     $('#filepath').textContent = path;
     setText(st.disk);
     cm.clearHistory(); selectRange(0, 0); cm.scrollTo(0, 0); refreshChip();
-    history.replaceState(null, '', '#' + encodeURIComponent(path));
-    el.files.querySelectorAll('[data-path]').forEach(b => b.classList.toggle('on', b.dataset.path === path));
+    if (!opts.fromBoard) syncHash(docHash(path), opts.historyMode ?? 'push');
+    syncLibrarySelection();
     const { ids } = await api.get('/api/chats?doc=' + encodeURIComponent(path));
-    if (generation !== current) return;
+    if (generation !== current) return true;
     if (ids.length) connect(ids[ids.length - 1]);
     else setChatBusy(false);
+    return true;
   } catch (e) {
     if (generation === current) {
       if (!st.chat) setChatBusy(false);
       toast(e.message, true);
     }
+    return false;
   }
 }
 
@@ -825,6 +930,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (!(e.metaKey || e.ctrlKey)) return;
+  const inBoardView = board?.getMode() === 'board' || board?.getMode() === 'read';
+  if (inBoardView) return;
   if (e.key === 's') { e.preventDefault(); save(); }
   if (e.key === 'p' && !e.shiftKey) { e.preventDefault(); $('#toggle-preview').click(); }
 });
@@ -842,12 +949,138 @@ cm.on('changes', () => {
 });
 window.addEventListener('beforeunload', e => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
+board = createBoardController({
+  api,
+  toast,
+  syncHash,
+  openCardFile: (docPath, meta) => openDoc(docPath, { fromBoard: true, cardTitle: meta?.title }),
+  openDoc: (docPath) => openDoc(docPath),
+  refreshLibrary: loadFiles,
+  canLeaveDoc: () => {
+    if (st.saving) return false;
+    if (st.dirty && !confirm('Открыть доску и оставить несохранённые изменения?')) return false;
+    return true;
+  },
+  onModeChange: (mode) => {
+    if (mode === 'board' || mode === 'read') {
+      if (st.doc) clearOpenDoc();
+      if (document.body.classList.contains('focus-mode')) setFocusMode(false);
+      hideMenu();
+      setPreview(false);
+    } else {
+      requestAnimationFrame(() => cm.refresh());
+    }
+    syncLibrarySelection();
+  },
+});
+
+async function leaveCardToBoard(historyMode = 'push') {
+  if (st.saving) return false;
+  if (st.conflict) {
+    toast('Сначала выберите версию текста', true);
+    el.conflict.scrollIntoView({ block: 'nearest' });
+    return false;
+  }
+  if (st.dirty) {
+    const saved = await save(true);
+    if (!saved || st.conflict) return false;
+  }
+  clearOpenDoc();
+  await board.returnFromCard({ historyMode });
+  return true;
+}
+
+$('#board-back').onclick = () => leaveCardToBoard('push');
+
+let hashNavBusy = false;
+async function handleHashNavigation() {
+  if (hashNavBusy) return;
+  const targetHash = location.hash || '';
+  if (targetHash === currentHash) return;
+  hashNavBusy = true;
+  try {
+    const parsed = parseLocationHash(targetHash);
+    const mode = board.getMode();
+    const activeBoard = board.getActiveBoardPath();
+
+    // Returning from a board card to its own board (e.g., browser Back): save first.
+    if (mode === 'card-edit' && parsed?.type === 'board' && parsed.path === activeBoard) {
+      const ok = await leaveCardToBoard('none');
+      if (!ok) revertHash();
+      else currentHash = targetHash;
+      return;
+    }
+
+    if (st.saving) {
+      revertHash();
+      return;
+    }
+    if (st.conflict) {
+      toast('Сначала выберите версию текста', true);
+      el.conflict.scrollIntoView({ block: 'nearest' });
+      revertHash();
+      return;
+    }
+
+    if (parsed?.type === 'doc') {
+      if (mode === 'doc' && st.doc === parsed.path) {
+        currentHash = targetHash;
+        return;
+      }
+      const ok = await openDoc(parsed.path, { historyMode: 'none' });
+      if (!ok) revertHash();
+      else currentHash = targetHash;
+    } else if (parsed?.type === 'board') {
+      if ((mode === 'board' || mode === 'read') && activeBoard === parsed.path) {
+        currentHash = targetHash;
+        return;
+      }
+      const ok = await board.openBoard(parsed.path, { historyMode: 'none' });
+      if (!ok) revertHash();
+      else currentHash = targetHash;
+    } else if (parsed?.type === 'card') {
+      if (mode === 'card-edit' && activeBoard === parsed.boardPath && board.getActiveCardId() === parsed.cardId) {
+        currentHash = targetHash;
+        return;
+      }
+      const ok = await board.openBoardCard(parsed.boardPath, parsed.cardId, { historyMode: 'none' });
+      if (!ok) revertHash();
+      else currentHash = targetHash;
+    } else {
+      revertHash();
+    }
+  } finally {
+    hashNavBusy = false;
+    if ((location.hash || '') !== currentHash) {
+      // A newer hash arrived while we were busy.
+      handleHashNavigation();
+    }
+  }
+}
+
+window.addEventListener('hashchange', handleHashNavigation);
+window.addEventListener('popstate', handleHashNavigation);
+
 async function boot() {
   loadHarnesses().catch(e => toast(e.message, true));
-  const docs = await loadFiles();
-  const path = decodeURIComponent(location.hash.slice(1)) || docs[0]?.path;
-  if (path) await openDoc(path);
-  $('#first-doc').hidden = !!st.doc;
+  const { docs, boards } = await loadFiles();
+  const parsed = parseLocationHash(location.hash);
+  if (parsed?.type === 'card') {
+    const ok = await board.openBoardCard(parsed.boardPath, parsed.cardId, { skipDirtyCheck: true, historyMode: 'replace' });
+    if (!ok && docs[0]?.path) await openDoc(docs[0].path, { historyMode: 'replace' });
+  } else if (parsed?.type === 'board') {
+    await board.openBoard(parsed.path, { skipDirtyCheck: true, historyMode: 'replace' });
+  } else if (parsed?.type === 'doc') {
+    await openDoc(parsed.path, { historyMode: 'replace' });
+  } else if (docs[0]?.path) {
+    await openDoc(docs[0].path, { historyMode: 'replace' });
+  } else if (boards[0]?.path) {
+    await board.openBoard(boards[0].path, { skipDirtyCheck: true, historyMode: 'replace' });
+  }
+  $('#first-doc').hidden = !!st.doc || board.getMode() !== 'doc';
 }
 boot().catch(e => toast(e.message, true));
-setInterval(poll, 1500);
+setInterval(() => {
+  poll();
+  board.poll();
+}, 1500);

@@ -1,6 +1,6 @@
 [package]
 name = "kupu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A plain markdown editor with a chat sidecar: highlight a passage, ask a CLI agent about it, let it edit the document."
 license = "MIT"
@@ -24,6 +24,8 @@ clap = { version = "4", features = ["derive"] }
 axum = { version = "0.7", features = ["tokio", "json", "query"] }
 futures-util = "0.3"
 async-stream = "0.3"
+ureq = { version = "=3.6.0", features = ["charset"] }
+html2text = "=0.17.4"
 
 [profile.release]
 lto = true

@@ -138,6 +138,8 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf> {
 
 /// Every document under `root`, newest first. Hidden directories and `.git` /
 /// `node_modules` / `target` are skipped so a project folder stays navigable.
+/// A board's `cards/` store is hidden only when it sits next to `board.json`;
+/// an ordinary folder that happens to be named `cards` remains visible.
 pub fn list(root: &Path) -> Result<Vec<DocInfo>> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -155,7 +157,12 @@ pub fn list(root: &Path) -> Result<Vec<DocInfo>> {
                 Err(_) => continue,
             };
             if file_type.is_dir() {
-                if name.starts_with('.') || name == "node_modules" || name == "target" {
+                let board_cards = name == "cards" && dir.join("board.json").is_file();
+                if name.starts_with('.')
+                    || board_cards
+                    || name == "node_modules"
+                    || name == "target"
+                {
                     continue;
                 }
                 stack.push(path);
@@ -346,8 +353,12 @@ fn revision_of(path: &Path) -> Option<u64> {
 /// The token for content that is about to be written, computed from the bytes
 /// rather than re-reading the file — used by `write`/`create` right after the
 /// rename, where the value is already in hand.
-fn revision_of_content(content: &str) -> u64 {
+pub(crate) fn content_revision(content: &str) -> u64 {
     revision_token(content.as_bytes())
+}
+
+fn revision_of_content(content: &str) -> u64 {
+    content_revision(content)
 }
 
 #[cfg(test)]
@@ -569,6 +580,26 @@ mod tests {
         let got = list(&dir).unwrap();
         let paths: Vec<&str> = got.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(paths, vec!["sub/new.markdown", "old.md"], "got {paths:?}");
+    }
+
+    #[test]
+    fn only_board_cards_directories_are_not_listed_as_documents() {
+        let dir = sandbox();
+        let _g = Guard(dir.clone());
+        std::fs::create_dir_all(dir.join("article/cards")).unwrap();
+        std::fs::write(dir.join("article/board.json"), "{}").unwrap();
+        std::fs::write(dir.join("article/cards/section-1.md"), "card").unwrap();
+        std::fs::write(dir.join("article/article.md"), "built").unwrap();
+        std::fs::create_dir_all(dir.join("ordinary/cards")).unwrap();
+        std::fs::write(dir.join("ordinary/cards/visible.md"), "ordinary").unwrap();
+
+        let mut paths: Vec<String> = list(&dir).unwrap().into_iter().map(|d| d.path).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["article/article.md", "ordinary/cards/visible.md"],
+            "got {paths:?}"
+        );
     }
 
     #[test]

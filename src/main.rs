@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Args as ClapArgs, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
@@ -21,6 +21,8 @@ use clap::Parser;
     about = "Markdown editor with a chat sidecar backed by a local CLI agent (via zori)."
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Folder holding the markdown documents. The agent is pinned here, so it
     /// can only read and rewrite files inside it.
     #[arg(long, default_value = ".")]
@@ -37,9 +39,109 @@ struct Args {
     port: u16,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    /// Assemble the section cards of a board into one markdown document.
+    Build(BuildArgs),
+}
+
+#[derive(ClapArgs)]
+struct BuildArgs {
+    /// Folder containing board.json.
+    folder: PathBuf,
+    /// Output file. Relative paths are resolved from the current directory and
+    /// must stay inside the board folder's parent.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Overwrite even when the output was edited manually or is not Kupu's.
+    #[arg(long)]
+    force: bool,
+}
+
+fn normalize_absolute(path: &PathBuf) -> anyhow::Result<PathBuf> {
+    let input = if path.is_absolute() {
+        path.clone()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in input.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            std::path::Component::RootDir => out.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    anyhow::bail!("path escapes its root: {}", path.display());
+                }
+            }
+            std::path::Component::Normal(part) => out.push(part),
+        }
+    }
+    Ok(out)
+}
+
+fn relative_output(root: &PathBuf, out: &PathBuf) -> anyhow::Result<String> {
+    let absolute = normalize_absolute(out)?;
+    let relative = absolute.strip_prefix(root).with_context(|| {
+        format!(
+            "output {} must stay inside the board parent {}",
+            absolute.display(),
+            root.display()
+        )
+    })?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(
+                part.to_str()
+                    .with_context(|| format!("non-UTF-8 output path {}", absolute.display()))?,
+            ),
+            _ => anyhow::bail!("output path must name a file: {}", absolute.display()),
+        }
+    }
+    if parts.is_empty() {
+        anyhow::bail!("output path must name a file: {}", absolute.display());
+    }
+    Ok(parts.join("/"))
+}
+
+fn run_build(args: BuildArgs) -> anyhow::Result<()> {
+    let folder = args
+        .folder
+        .canonicalize()
+        .with_context(|| format!("board folder {}", args.folder.display()))?;
+    if !folder.is_dir() {
+        anyhow::bail!("{} is not a directory", folder.display());
+    }
+    let root = folder
+        .parent()
+        .with_context(|| format!("board folder has no parent: {}", folder.display()))?
+        .to_path_buf();
+    let board_rel = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("board folder name is not UTF-8: {}", folder.display()))?;
+    let out = args
+        .out
+        .as_ref()
+        .map(|path| relative_output(&root, path))
+        .transpose()?;
+    let built = kupu::board::build(&root, board_rel, out.as_deref(), args.force)?;
+    println!(
+        "built {}  rev {}",
+        root.join(&built.out).display(),
+        built.rev
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if let Some(Command::Build(build)) = args.command {
+        return run_build(build);
+    }
 
     // A missing folder is the normal first run (`--dir ~/notes` before notes
     // exist), not an error: create it and say so. The honest "does not exist"

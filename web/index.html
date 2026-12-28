@@ -20,11 +20,30 @@ try {
 <main>
 <div class="workspace">
 <header class="masthead">
-  <span class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Kupu</span>
-  <details id="library"><summary>Документы <span class="chevron">⌄</span></summary>
-    <nav id="files" class="popover" aria-label="Документы"><button id="newdoc">＋ Новый документ</button></nav>
-  </details>
+  <div class="identity">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Kupu</span>
+    <details id="library"><summary>Документы <span class="chevron">⌄</span></summary>
+      <nav id="files" class="popover" aria-label="Документы и доски">
+        <div id="boards-group">
+          <div class="menu-heading">Доски</div>
+          <div id="boards-list"></div>
+          <button id="newboard" type="button">＋ Новая доска</button>
+          <button id="split-to-board" type="button" hidden>⊞ Разложить документ на доску</button>
+        </div>
+        <div class="menu-heading menu-sep">Документы</div>
+        <button id="newdoc" type="button">＋ Новый документ</button>
+      </nav>
+    </details>
+    <span id="board-name" hidden></span>
+    <button id="board-back" type="button" hidden>На доску</button>
+  </div>
+  <nav id="board-modes" class="modes" aria-label="Вид доски" hidden>
+    <button id="board-canvas-btn" type="button" aria-pressed="true">Доска</button>
+    <button id="board-read-btn" type="button" aria-pressed="false">Сплошной текст</button>
+  </nav>
   <div class="tools">
+    <button id="board-new-card" type="button" title="Новая карточка (N)" aria-label="Новая карточка" hidden></button>
+    <button id="board-build" type="button" class="primary" hidden>Собрать .md</button>
     <details id="writing-tools"><summary>Текст <span class="chevron">⌄</span></summary>
       <div class="popover writing-tools">
         <button id="bold" disabled type="button">Полужирный <kbd></kbd></button>
@@ -39,6 +58,40 @@ try {
     <button id="chat-toggle" aria-expanded="true" aria-controls="chat">Чат</button>
   </div>
 </header>
+  <section id="desk" aria-label="Доска" hidden>
+    <div id="order" class="panel">
+      <button id="order-btn" type="button" aria-expanded="true" aria-controls="order-list"></button>
+      <div id="order-list"></div>
+    </div>
+    <button id="unplaced-btn" type="button" class="panel" hidden></button>
+    <div id="plane" tabindex="0" aria-label="Поле доски. Стрелки перемещают обзор, Tab переводит фокус на карточки.">
+      <div id="world">
+        <svg id="wires" width="1" height="1" aria-hidden="true"></svg>
+        <div id="cards"></div>
+      </div>
+    </div>
+    <section id="board-empty" hidden></section>
+    <div id="board-bar">
+      <div class="cluster panel" id="board-zoom">
+        <button id="zoom-out" type="button" title="Уменьшить" aria-label="Уменьшить"></button>
+        <button id="zoom-pct" type="button" title="Вернуть 100 %">100%</button>
+        <button id="zoom-in" type="button" title="Увеличить" aria-label="Увеличить"></button>
+        <span class="split"></span>
+        <button id="zoom-fit" type="button" title="Показать все карточки" aria-label="Показать все карточки"></button>
+        <button id="board-tidy" type="button" title="Разложить по порядку" aria-label="Разложить по порядку"></button>
+      </div>
+      <div class="legend" id="board-legend">
+        <svg width="33" height="12" viewBox="0 0 33 12" aria-hidden="true"><path d="M1 6H29M24 1L30 6 24 11" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>
+        Порядок разделов
+        <svg width="33" height="12" aria-hidden="true"><path d="M0 6H33" class="tether"/></svg>
+        Относится к
+      </div>
+      <div class="cluster panel">
+        <button id="board-keys" type="button" title="Управление с клавиатуры (?)" aria-label="Управление с клавиатуры"></button>
+      </div>
+    </div>
+  </section>
+  <div id="reader" hidden><article id="reading"></article></div>
   <section id="editor" aria-labelledby="docname">
     <div id="paper-head">
       <div class="folio"><span class="file-icon" aria-hidden="true"></span><span id="filepath">Документы</span><button id="leave-focus" hidden>Выйти из фокуса <kbd>Esc</kbd></button></div>
@@ -88,6 +141,11 @@ try {
   <div id="removed" hidden></div>
   <div class="row"><button id="accept">Принять</button><button id="undo">Откатить</button><button id="discuss">Уточнить в чате</button></div>
 </div>
+<div id="board-tip" role="tooltip" hidden></div>
+<dialog id="board-modal" aria-labelledby="board-modal-heading">
+  <button id="board-modal-close" type="button" aria-label="Закрыть"></button>
+  <div id="board-modal-body"></div>
+</dialog>
 <div id="toast" role="status"></div>
 <script src="/codemirror.js"></script><script src="/md.js"></script><script src="/diff.js"></script><script type="module" src="/editor.js"></script>
 </body>

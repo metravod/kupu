@@ -775,7 +775,7 @@ fn role_name(role: Role) -> &'static str {
 
 /// Write every snapshot to `<dir>/state.json` until the emitter is dropped.
 /// Write-then-rename so a crash mid-write cannot truncate a good state.
-fn spawn_persister(mut rx: broadcast::Receiver<RunState>, dir: PathBuf) {
+pub(crate) fn spawn_persister(mut rx: broadcast::Receiver<RunState>, dir: PathBuf) {
     tokio::spawn(async move {
         let path = dir.join("state.json");
         loop {

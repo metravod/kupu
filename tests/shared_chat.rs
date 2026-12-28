@@ -35,6 +35,26 @@ async fn finished(chats: &Chats, id: &str, count: usize) -> ChatView {
     .expect("turn did not complete")
 }
 
+/// The state persister is deliberately asynchronous so a slow disk cannot
+/// block a chat turn. At test teardown that means the last `state.json` write
+/// can still be in flight; deleting a directory while a file inside it is
+/// being replaced is inherently racy, so retry briefly instead of making the
+/// test depend on scheduler timing.
+async fn remove_dir_all_retrying(dir: &Path) {
+    let mut last_error = None;
+    for _ in 0..100 {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                last_error = Some(e);
+                sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    panic!("could not remove {}: {last_error:?}", dir.display());
+}
+
 #[tokio::test]
 async fn one_chat_carries_history_across_models_harnesses_and_restart() {
     let nonce = SystemTime::now()
@@ -186,5 +206,6 @@ echo '{"type":"text","sessionID":"session-test","part":{"type":"text","text":"О
     assert!(args.contains("Теперь обратно"));
     assert!(args.contains("Цитата про сад"));
     assert_eq!(restored.for_doc("notes.md"), [id]);
-    fs::remove_dir_all(dir).unwrap();
+    drop(restored);
+    remove_dir_all_retrying(&dir).await;
 }

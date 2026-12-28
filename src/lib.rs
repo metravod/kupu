@@ -9,10 +9,17 @@
 //! Layout:
 //! - [`docs`]: the documents folder — list, read, save, with every path from
 //!   the browser confined inside that folder.
+//! - [`board`]: card boards — format validation, splitting, assembly, and the
+//!   protected build of a single markdown document.
+//! - [`analysis`]: background source-card analysis through isolated zori runs.
 //! - [`chat`]: one conversation per document chat, wrapping zori's runner, plus
 //!   the editing protocol and the fenced-suggestion parsing.
+//! - [`fetch`]: SSRF-aware downloading and text conversion of source pages.
 //! - [`server`]: the loopback HTTP layer (JSON + SSE) and its Host/Origin gate.
 
+pub mod analysis;
+pub mod board;
 pub mod chat;
 pub mod docs;
+pub mod fetch;
 pub mod server;

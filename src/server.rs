@@ -13,6 +13,16 @@
 //!                                change it?" poll
 //!   POST /api/doc {path,content,expect?}   save; 409 if the disk moved past `expect`
 //!   POST /api/doc/create {path}  create an empty document
+//!   GET  /api/boards             board workspaces in the folder
+//!   POST /api/board/create {path,from?}   create one, optionally split from a document
+//!   GET  /api/board?path=        board, card previews, missing files, unplaced cards
+//!   POST /api/board {path,board,expect_rev}   save board.json; 409 when stale
+//!   POST /api/board/card {path,kind,text,x,y,url?,expect_rev}   create a card
+//!   DELETE /api/board/card?path=&id=&expect_rev=   remove it to .trash/
+//!   GET  /api/board/text?path=   assembled spine with UTF-16 section ranges
+//!   POST /api/board/build {path,force}   write the assembled document
+//!   GET  /api/board/analysis?path=&card=&section=   one source analysis
+//!   POST /api/board/analyze {path,card,section,harness?,model?,force?}   queue it
 //!   POST /api/chats {doc,harness,model,question,excerpt?}   start a chat
 //!   GET  /api/chats?doc=         ids of the live chats about a document
 //!   GET  /api/chats/:id          transcript + can_send
@@ -52,6 +62,8 @@ use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::analysis::{Analyses, AnalyzeSpec};
+use crate::board;
 use crate::chat::{ChatSpec, Chats, Excerpt};
 use crate::docs;
 
@@ -66,6 +78,7 @@ pub struct AppState {
     docs_root: PathBuf,
     runs_root: PathBuf,
     chats: Chats,
+    analysis: Analyses,
     allowed_hosts: AllowedHosts,
     models_cache: Mutex<HashMap<String, (u64, zori::models::ModelList)>>,
 }
@@ -234,6 +247,7 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
         docs_root: docs_root.clone(),
         runs_root,
         chats,
+        analysis: Analyses::default(),
         allowed_hosts: AllowedHosts::for_bind(bind),
         models_cache: Mutex::new(HashMap::new()),
     });
@@ -282,6 +296,14 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
             get(|| async { script(include_str!("../web/manuscript.mjs")) }),
         )
         .route(
+            "/board.mjs",
+            get(|| async { script(include_str!("../web/board.mjs")) }),
+        )
+        .route(
+            "/canvas.js",
+            get(|| async { script(include_str!("../web/canvas.js")) }),
+        )
+        .route(
             "/editor.js",
             get(|| async { script(include_str!("../web/editor.js")) }),
         )
@@ -298,6 +320,17 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
         .route("/api/doc", get(read_doc).post(save_doc))
         .route("/api/doc/rev", get(doc_rev))
         .route("/api/doc/create", post(create_doc))
+        .route("/api/boards", get(list_boards))
+        .route("/api/board/create", post(create_board))
+        .route("/api/board", get(get_board).post(save_board))
+        .route(
+            "/api/board/card",
+            post(create_board_card).delete(delete_board_card),
+        )
+        .route("/api/board/text", get(board_text))
+        .route("/api/board/build", post(build_board))
+        .route("/api/board/analysis", get(board_analysis))
+        .route("/api/board/analyze", post(analyze_board))
         .route("/api/chats", post(start_chat).get(list_chats))
         .route("/api/chats/:id", get(get_chat).delete(close_chat))
         .route("/api/chats/:id/events", get(chat_events))
@@ -418,6 +451,217 @@ async fn create_doc(
     let mtime = docs::create(&state.docs_root, &req.path)?;
     Ok(Json(
         json!({ "path": req.path, "mtime": mtime, "rev": mtime.to_string() }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Board workspaces
+// ---------------------------------------------------------------------------
+
+fn revision_field(value: &serde_json::Value) -> Result<u64, ApiError> {
+    let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid revision".into());
+    match value {
+        serde_json::Value::String(s) => s.parse::<u64>().map_err(|_| invalid()),
+        serde_json::Value::Number(n) => n.as_u64().ok_or_else(invalid),
+        _ => Err(invalid()),
+    }
+}
+
+async fn list_boards(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let boards = board::list_boards(&state.docs_root)?;
+    Ok(Json(json!({ "boards": boards })))
+}
+
+#[derive(Deserialize)]
+struct CreateBoardReq {
+    path: String,
+    #[serde(default)]
+    from: Option<String>,
+}
+
+async fn create_board(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateBoardReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, rev) = board::create_board(&state.docs_root, &req.path, req.from.as_deref())?;
+    Ok(Json(json!({ "path": req.path, "rev": rev.to_string() })))
+}
+
+async fn get_board(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PathQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let snap = board::snapshot(&state.docs_root, &q.path)?;
+    let analyses = state
+        .analysis
+        .list_for_board(&state.docs_root, &q.path, &snap.board);
+    Ok(Json(json!({
+        "path": q.path,
+        "board": snap.board,
+        "rev": snap.rev,
+        "cards": snap.cards,
+        "unplaced": snap.unplaced,
+        "analyses": analyses,
+    })))
+}
+
+#[derive(Deserialize)]
+struct SaveBoardReq {
+    path: String,
+    board: board::Board,
+    expect_rev: serde_json::Value,
+}
+
+async fn save_board(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SaveBoardReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let expect = revision_field(&req.expect_rev)?;
+    let rev = board::save_board(&state.docs_root, &req.path, &req.board, expect)?;
+    Ok(Json(json!({ "rev": rev.to_string() })))
+}
+
+#[derive(Deserialize)]
+struct CreateCardReq {
+    path: String,
+    kind: board::CardKind,
+    text: String,
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    url: Option<String>,
+    expect_rev: serde_json::Value,
+}
+
+async fn create_board_card(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateCardReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let expect = revision_field(&req.expect_rev)?;
+    let meta = board::CardMeta {
+        kind: req.kind,
+        x: req.x,
+        y: req.y,
+        url: req.url,
+        extra: Default::default(),
+    };
+    let (id, rev) = board::create_card(&state.docs_root, &req.path, &req.text, meta, expect)?;
+    Ok(Json(json!({ "id": id, "rev": rev.to_string() })))
+}
+
+#[derive(Deserialize)]
+struct DeleteCardQuery {
+    path: String,
+    id: String,
+    expect_rev: String,
+}
+
+async fn delete_board_card(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<DeleteCardQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let expect = q
+        .expect_rev
+        .parse::<u64>()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid revision".into()))?;
+    let rev = board::delete_card(&state.docs_root, &q.path, &q.id, expect)?;
+    Ok(Json(json!({ "rev": rev.to_string() })))
+}
+
+async fn board_text(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PathQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (text, ranges) = board::assembled_text(&state.docs_root, &q.path)?;
+    Ok(Json(json!({ "text": text, "ranges": ranges })))
+}
+
+#[derive(Deserialize)]
+struct BuildBoardReq {
+    path: String,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn build_board(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BuildBoardReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let built = board::build(&state.docs_root, &req.path, None, req.force)?;
+    Ok(Json(json!({ "out": built.out, "rev": built.rev })))
+}
+
+#[derive(Deserialize)]
+struct BoardAnalysisQuery {
+    path: String,
+    card: String,
+    section: String,
+}
+
+async fn board_analysis(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<BoardAnalysisQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let detail = match state
+        .analysis
+        .detail(&state.docs_root, &q.path, &q.card, &q.section)
+    {
+        Ok(detail) => detail,
+        Err(err) => {
+            let message = format!("{err:#}");
+            // Once the source↔section link is removed the analysis file stays
+            // on disk but is no longer served as part of the board.
+            let missing = message.contains("no link between")
+                || message.contains("no such analysis")
+                || message.contains("no such card");
+            return Err(ApiError(
+                if missing {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                message,
+            ));
+        }
+    };
+    Ok(Json(serde_json::to_value(detail).map_err(|e| {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?))
+}
+
+#[derive(Deserialize)]
+struct AnalyzeBoardReq {
+    path: String,
+    card: String,
+    section: String,
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn analyze_board(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AnalyzeBoardReq>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let spec = AnalyzeSpec {
+        path: req.path,
+        card: req.card,
+        section: req.section,
+        harness: req.harness,
+        model: req.model,
+        force: req.force,
+    };
+    let analysis_state = state
+        .analysis
+        .start(&state.docs_root, &state.runs_root, spec)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "state": analysis_state })),
     ))
 }
 
@@ -656,5 +900,24 @@ mod tests {
         );
         assert_eq!(normalize_host("host:notaport"), "host:notaport");
         assert_eq!(normalize_host("  spaced.test  "), "spaced.test");
+    }
+
+    #[test]
+    fn board_card_request_url_is_optional() {
+        let base = json!({
+            "path": "article",
+            "kind": "source",
+            "text": "# Источник",
+            "x": 0.0,
+            "y": 0.0,
+            "expect_rev": "1"
+        });
+        let without: CreateCardReq = serde_json::from_value(base.clone()).unwrap();
+        assert!(without.url.is_none());
+
+        let mut with_url = base;
+        with_url["url"] = json!("https://example.com/source");
+        let with: CreateCardReq = serde_json::from_value(with_url).unwrap();
+        assert_eq!(with.url.as_deref(), Some("https://example.com/source"));
     }
 }
