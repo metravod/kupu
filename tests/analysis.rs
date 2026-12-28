@@ -58,7 +58,7 @@ fn capture_prelude() -> String {
         .to_string()
 }
 
-fn fake_codex(dir: &Path, reply: &str) {
+fn fake_codex_script(reply: &str, delay: &str) -> String {
     let progress_event = json!({
         "type": "item.completed",
         "item": { "type": "agent_message", "text": "Прогресс, который не является ответом" }
@@ -69,18 +69,30 @@ fn fake_codex(dir: &Path, reply: &str) {
         "item": { "type": "agent_message", "text": reply }
     })
     .to_string();
-    let script = format!(
-        "{}out=; while [ $# -gt 0 ]; do if [ \"$1\" = \"--output-last-message\" ]; then out=\"$2\"; fi; shift; done\nif [ -n \"$out\" ]; then printf '%s' {} > \"$out\"; fi\nprintf '%s\\n' {}\nprintf '%s\\n' {}\nprintf '%s\\n' {}\nprintf '%s\\n' {}\n",
+    format!(
+        "{}{}out=; while [ $# -gt 0 ]; do if [ \"$1\" = \"--output-last-message\" ]; then out=\"$2\"; fi; shift; done\nif [ -n \"$out\" ]; then printf '%s' {} > \"$out\"; fi\nprintf '%s\\n' {}\nprintf '%s\\n' {}\nprintf '%s\\n' {}\nprintf '%s\\n' {}\n",
         capture_prelude(),
+        delay,
         shq(reply),
         shq(r#"{"type":"thread.started","thread_id":"fixture"}"#),
         shq(&progress_event),
         shq(&agent_event),
         shq(r#"{"type":"turn.completed"}"#),
-    );
+    )
+}
+
+fn write_fake_codex(dir: &Path, reply: &str, delay: &str) {
     let path = dir.join("fake-codex");
-    write_executable(&path, script);
+    write_executable(&path, fake_codex_script(reply, delay));
     std::env::set_var("ZORI_CODEX_BIN", &path);
+}
+
+fn fake_codex(dir: &Path, reply: &str) {
+    write_fake_codex(dir, reply, "");
+}
+
+fn fake_codex_delayed(dir: &Path, reply: &str) {
+    write_fake_codex(dir, reply, "sleep 0.25\n");
 }
 
 fn fake_coddy(dir: &Path, reply: &str) {
@@ -626,7 +638,7 @@ async fn http_api_exposes_summary_detail_repeat_and_hides_removed_links() {
     let section = "## Раздел\n\nЗдесь section quote.\n";
     let (fx, _guard) = fixture("http-api", source, section, None);
     capture_env(&fx);
-    fake_codex(&fx.root, &answer("full", "source quote", "section quote"));
+    fake_codex_delayed(&fx.root, &answer("full", "source quote", "section quote"));
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
