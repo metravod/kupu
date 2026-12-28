@@ -1,8 +1,8 @@
 ---
 status: active
 updated: 2026-12-28
-verified: 2026-12-06
-by: devin/claude-opus-5.6
+verified: 2026-12-28
+by: devin/swe-2-1-medium
 ---
 ## Why
 Писать текст и тут же спрашивать про него агента: выделил кусок — он стал
@@ -20,23 +20,23 @@ by: devin/claude-opus-5.6
 папки, контракт редактирования, UI (`web/index.html`).
 
 ## Where it lives
-- [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-06
-- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0`. Либо `cargo install --git https://github.com/metravod/kupu`.
-- [Релиз v0.1.0](https://github.com/metravod/kupu/releases) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.1.0 --repo metravod/kupu · seen 2026-12-06
+- [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-28
+- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0` · seen 2026-12-28: формула обновлена до v0.2.1 workflow `Update Kupu` (`ruby -c` зелёный). Либо `cargo install --git https://github.com/metravod/kupu`.
+- [Релиз v0.2.1](https://github.com/metravod/kupu/releases/tag/v0.2.1) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.2.1 --repo metravod/kupu · seen 2026-12-28
 
 ## Now
-Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.1.0: редактор markdown с чатом, разбор правок агента,
-смена модели в одном чате, темы, меню текста, узкий экран. Проверки по датам: [log](log.md).
-В ветке команды, в master ещё не влито (D11–D13):
+Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.2.1: редактор markdown с чатом,
+доска карточек, фоновый разбор источников, сборка доски в документ. Проверки по датам: [log](log.md).
+В master и релизе (D11–D13):
 - **доска**: документ раскладывается на карточки, порядок разделов, связи, сплошной текст, `kupu build`.
   **Verified:** 2026-12-28 · Rust- и JS-тесты, Chromium, живой агент из карточки → [доска](threads/board-workspace.md);
 - **разбор источников**: сервер скачивает страницу, codex без права записи пишет вывод о разделе; интерфейс готов в `web/` (метки, подсказка без перекрытия раздела, окно разбора с цитатами и выбором агента/модели, живое обновление по опросу).
   Backend исправлен по приёмке: пустой заголовок не разбирается, `fetch_error` виден, повтор не затирает готовый разбор.
   **Verified:** 2026-12-28 · живой codex на 8 источниках и из интерфейса (Уагаду → «Спорит»), живой DOI 403 через HTTP, 38 JS-тестов, 73 Rust unit + 15 `analysis` + `shared_chat`, clippy, Chromium со всеми подменёнными состояниями → [разбор](threads/source-analysis.md).
-**Not verified:** живой цикл протокола правок с переподключением SSE, реальные телефоны и трекпад.
+**Not verified:** живой цикл протокола правок с переподключением SSE, реальные телефоны и трекпад; повседневная работа v0.2.1 на машине человека.
 
 ## Next
-- Доска с карточками (D11): этап 1 принят qa 2026-12-28, в master не влит. Этап 2а у qa, [разбор источников](threads/source-analysis.md) (D13).
+- Доска с карточками (D11): этап 1 и [разбор источников](threads/source-analysis.md) (D13) вошли в v0.2.1; дальше проба человека и этап 2б — раздел с карточками по бокам.
   См. [thread](threads/board-workspace.md).
 - Проверить живой цикл с обновлённым протоколом и переподключение SSE.
   См. [thread](threads/live-inline-review.md).
@@ -46,3 +46,4 @@ by: devin/claude-opus-5.6
   прогоняет fmt-agnostic clippy, Rust- и web-тесты по тегу `v*` перед сборкой, но
   отдельного CI на `push`/`pull_request` (как `ci.yml` у zori) пока нет.
 - Автосейв черновика (сейчас сохранение только по ⌘S).
+- Релизный macOS CI подвержен hosted-runner acquisition failure (отмена без шагов через ~15 минут). Для v0.2.1 помогли focused retries; стоит завести bounded auto-rerun workflow.
