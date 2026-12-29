@@ -309,6 +309,14 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
             get(|| async { script(include_str!("../web/board.mjs")) }),
         )
         .route(
+            "/board-chat.mjs",
+            get(|| async { script(include_str!("../web/board-chat.mjs")) }),
+        )
+        .route(
+            "/board-chat.js",
+            get(|| async { script(include_str!("../web/board-chat.js")) }),
+        )
+        .route(
             "/canvas.js",
             get(|| async { script(include_str!("../web/canvas.js")) }),
         )

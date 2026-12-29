@@ -82,6 +82,8 @@ const ICON_PATHS = {
   trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14',
   inbox: 'M3 12l2-7h14l2 7v7H3zM3 12h5l2 3h4l2-3h5',
   external: 'M14 4h6v6M10 14 20 4M20 14v6H4V4h6',
+  spark: 'M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z',
+  quote: 'M7 7h4v5H7zM14 7h4v5h-4zM7 12c0 3 2 5 4 5M14 12c0 3 2 5 4 5',
 };
 
 const KIND_META = {
@@ -183,7 +185,12 @@ export function createBoardController(deps) {
     modalClose: $('#board-modal-close'),
     modalBody: $('#board-modal-body'),
     tip: $('#board-tip'),
+    ctxMenu: $('#board-ctx-menu'),
+    menuScrim: $('#board-menu-scrim'),
+    selectionAsk: $('#selection-ask'),
+    selectionAskBtn: $('#selection-ask-btn'),
   };
+  let boardChat = null;
 
   // Populate static button icons.
   setButtonContent(dom.canvasBtn, 'board', 'Доска');
@@ -231,6 +238,10 @@ export function createBoardController(deps) {
     loadGen: 0,
     needsFitOnReturn: false,
     lastLayoutUndo: null,
+    bornIds: new Set(),
+    refIds: new Set(),
+    menuReturnFocus: null,
+    pendingSelectionExcerpt: null,
   };
 
   const modelsCache = new Map();
@@ -365,8 +376,101 @@ export function createBoardController(deps) {
     return btn;
   }
 
+  function hideContextMenu({ restoreFocus = false } = {}) {
+    if (!dom.ctxMenu || dom.ctxMenu.hidden) return;
+    dom.ctxMenu.hidden = true;
+    dom.ctxMenu.replaceChildren();
+    if (dom.menuScrim) dom.menuScrim.hidden = true;
+    const prev = state.menuReturnFocus;
+    state.menuReturnFocus = null;
+    if (restoreFocus && prev && document.contains(prev)) {
+      prev.focus({ preventScroll: true });
+    }
+  }
+
+  function showContextMenu(clientX, clientY, items) {
+    if (!dom.ctxMenu || !items?.length) return;
+    hideTip();
+    hideSelectionAsk();
+    state.menuReturnFocus = document.activeElement;
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      if (item.heading) {
+        frag.appendChild(el('div', { className: 'menu-heading', text: item.heading }));
+        continue;
+      }
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          onclick: () => {
+            hideContextMenu();
+            item.onSelect?.();
+          },
+        },
+        item.icon ? makeIcon(item.icon, 15) : null,
+        el('span', { text: item.label }),
+      );
+      frag.appendChild(btn);
+    }
+    dom.ctxMenu.replaceChildren(frag);
+    dom.ctxMenu.hidden = false;
+    if (dom.menuScrim) dom.menuScrim.hidden = false;
+
+    const w = dom.ctxMenu.offsetWidth || 190;
+    const h = dom.ctxMenu.offsetHeight || 96;
+    const left = Math.max(8, Math.min(Math.round(clientX), window.innerWidth - w - 8));
+    const top = Math.max(8, Math.min(Math.round(clientY), window.innerHeight - h - 8));
+    dom.ctxMenu.style.left = `${left}px`;
+    dom.ctxMenu.style.top = `${top}px`;
+
+    dom.ctxMenu.querySelector('button[role="menuitem"]')?.focus({ preventScroll: true });
+  }
+
+  dom.menuScrim?.addEventListener('pointerdown', () => hideContextMenu());
+  dom.ctxMenu?.addEventListener('keydown', (e) => {
+    const btns = [...dom.ctxMenu.querySelectorAll('button[role="menuitem"]')];
+    if (!btns.length) return;
+    const idx = btns.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideContextMenu({ restoreFocus: true });
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      btns[(idx + 1 + btns.length) % btns.length].focus({ preventScroll: true });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      btns[(idx - 1 + btns.length) % btns.length].focus({ preventScroll: true });
+    }
+  });
+
+  function hideSelectionAsk() {
+    state.pendingSelectionExcerpt = null;
+    if (dom.selectionAsk) dom.selectionAsk.hidden = true;
+  }
+
+  function showCanvasActionMenu(clientX, clientY) {
+    const planeRect = dom.plane.getBoundingClientRect();
+    const worldPos = screenToWorld(state.view, clientX, clientY, planeRect);
+    showContextMenu(clientX, clientY, [
+      {
+        icon: 'plus',
+        label: 'Карточка',
+        onSelect: () => showCreateCardDialog(worldPos),
+      },
+      {
+        icon: 'spark',
+        label: 'Диалог',
+        onSelect: () => boardChat?.openAtPoint(worldPos),
+      },
+    ]);
+  }
+
   function applyModeUI(nextMode) {
     hideTip();
+    hideContextMenu();
+    hideSelectionAsk();
     state.mode = nextMode;
     const isBoard = nextMode === 'board';
     const isRead = nextMode === 'read';
@@ -393,6 +497,7 @@ export function createBoardController(deps) {
     }
 
     onModeChange(nextMode);
+    boardChat?.onBoardModeChange?.(nextMode);
   }
 
   function paintTransform() {
@@ -400,11 +505,12 @@ export function createBoardController(deps) {
     dom.plane.scrollLeft = 0;
     dom.plane.scrollTop = 0;
     dom.world.style.transform = `translate(${dx}px, ${dy}px) scale(${zoom})`;
-    dom.plane.style.backgroundSize = `${22 * zoom}px ${22 * zoom}px`;
+    dom.plane.style.backgroundSize = `${24 * zoom}px ${24 * zoom}px`;
     dom.plane.style.backgroundPosition = `${dx}px ${dy}px`;
     dom.zoomPct.textContent = `${Math.round(zoom * 100)}%`;
     dom.zoomIn.disabled = zoom >= 1.8;
     dom.zoomOut.disabled = zoom <= 0.2;
+    boardChat?.onBoardTransform?.();
   }
 
   function measureCards() {
@@ -438,9 +544,9 @@ export function createBoardController(deps) {
     marker.setAttribute('orient', 'auto');
     const arrowPath = document.createElementNS(SVG_NS, 'path');
     arrowPath.setAttribute('d', 'M2 1 6 4 2 7');
-    arrowPath.setAttribute('stroke', 'var(--accent)');
+    arrowPath.setAttribute('stroke', 'var(--purple)');
     arrowPath.setAttribute('fill', 'none');
-    arrowPath.setAttribute('stroke-width', '1.25');
+    arrowPath.setAttribute('stroke-width', '1.35');
     arrowPath.setAttribute('stroke-linejoin', 'round');
     marker.appendChild(arrowPath);
     defs.appendChild(marker);
@@ -459,7 +565,7 @@ export function createBoardController(deps) {
       svg.appendChild(p);
     }
 
-    // Dominant spine chain arrows on top.
+    // Dominant spine chain arrows on top (halo + crisp purple spine).
     const spine = state.board.spine || [];
     for (let i = 1; i < spine.length; i++) {
       const a = getRect(spine[i - 1]);
@@ -467,6 +573,11 @@ export function createBoardController(deps) {
       if (!a || !b) continue;
       const seg = spineEdgePath(a, b);
       if (!seg) continue;
+      const halo = document.createElementNS(SVG_NS, 'path');
+      halo.setAttribute('class', 'thread-halo');
+      halo.setAttribute('d', seg.d);
+      svg.appendChild(halo);
+
       const p = document.createElementNS(SVG_NS, 'path');
       p.setAttribute('class', 'thread');
       p.setAttribute('d', seg.d);
@@ -477,7 +588,7 @@ export function createBoardController(deps) {
       dot.setAttribute('cx', String(seg.startX));
       dot.setAttribute('cy', String(seg.startY));
       dot.setAttribute('r', '4');
-      dot.setAttribute('fill', 'var(--accent)');
+      dot.setAttribute('fill', 'var(--purple)');
       svg.appendChild(dot);
     }
 
@@ -834,6 +945,21 @@ export function createBoardController(deps) {
       if (spineIdx >= 0) classes.push('in');
       if (info.missing) classes.push('missing');
       if (info.error) classes.push('has-error');
+      if (state.bornIds.has(id)) classes.push('born');
+      if (state.refIds.has(id)) classes.push('ref');
+
+      const analysisSummary =
+        meta.kind === 'source' && !info.missing && !info.error
+          ? summarizeCardAnalyses(analysesForCard(id), state.board.spine)
+          : null;
+      if (analysisSummary) {
+        const tone = analysisSummary.badge.tone;
+        if (['agree', 'plus', 'oppose', 'failed', 'reading'].includes(tone)) {
+          classes.push('st-' + tone);
+        } else if (analysisSummary.modifiers.some((m) => m.tone === 'stale')) {
+          classes.push('st-stale');
+        }
+      }
 
       const cardEl = el('div', {
         className: classes.join(' '),
@@ -873,17 +999,14 @@ export function createBoardController(deps) {
         faceChildren.push(makeTagEl('error', 'Ошибка файла', 'failed'));
       } else if (meta.kind === 'section' && spineIdx < 0) {
         faceChildren.push(makeTagEl('outside', 'Не в документе', 'outside'));
-      } else if (meta.kind === 'source') {
-        const analysisSummary = summarizeCardAnalyses(analysesForCard(id), state.board.spine);
-        if (analysisSummary) {
-          const b = analysisSummary.badge;
-          const primaryText = analysisSummary.count > 1 ? `${b.label} · ${analysisSummary.count}` : b.label;
-          const tagsWrap = el('div', { className: 'tags' }, makeTagEl(b.icon, primaryText, b.tone));
-          for (const mod of analysisSummary.modifiers) {
-            tagsWrap.appendChild(makeTagEl(mod.icon, mod.label, mod.tone));
-          }
-          faceChildren.push(tagsWrap);
+      } else if (analysisSummary) {
+        const b = analysisSummary.badge;
+        const primaryText = analysisSummary.count > 1 ? `${b.label} · ${analysisSummary.count}` : b.label;
+        const tagsWrap = el('div', { className: 'tags' }, makeTagEl(b.icon, primaryText, b.tone));
+        for (const mod of analysisSummary.modifiers) {
+          tagsWrap.appendChild(makeTagEl(mod.icon, mod.label, mod.tone));
         }
+        faceChildren.push(tagsWrap);
       }
 
       const hasAnalysis = meta.kind === 'source' && !info.missing && !info.error && analysesForCard(id).length > 0;
@@ -927,6 +1050,29 @@ export function createBoardController(deps) {
         nudgeCard(id, dxStep, dyStep);
       };
 
+      const askBtn = !info.missing && !info.error
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'card-ask-btn',
+              title: 'Спросить агента об этой карточке',
+              'aria-label': `Спросить агента о карточке «${title}»`,
+              onclick: (e) => {
+                e.stopPropagation();
+                boardChat?.openForCard(id);
+              },
+            },
+            makeIcon('spark', 13),
+            el('span', { text: 'Спросить' }),
+          )
+        : null;
+      if (askBtn) {
+        askBtn.onfocus = () => {
+          if (askBtn.matches(':focus-visible')) revealCard(id, false);
+        };
+      }
+
       const moreBtn = el(
         'button',
         {
@@ -963,7 +1109,8 @@ export function createBoardController(deps) {
         if (portBtn.matches(':focus-visible')) revealCard(id, false);
       };
 
-      cardEl.append(faceBtn, moreBtn, portBtn);
+      if (askBtn) cardEl.append(faceBtn, askBtn, moreBtn, portBtn);
+      else cardEl.append(faceBtn, moreBtn, portBtn);
       cardsFrag.appendChild(cardEl);
     }
     dom.cards.replaceChildren(cardsFrag);
@@ -1259,7 +1406,16 @@ export function createBoardController(deps) {
   }
 
   dom.plane.addEventListener('pointerdown', (e) => {
-    if (!e.target.closest('.card')) startDrag(e, 'pan');
+    if (!e.target.closest('.card')) {
+      hideContextMenu();
+      startDrag(e, 'pan');
+    }
+  });
+
+  dom.plane.addEventListener('dblclick', (e) => {
+    if (state.mode !== 'board' || e.target.closest('.card')) return;
+    e.preventDefault();
+    showCanvasActionMenu(e.clientX, e.clientY);
   });
 
   window.addEventListener('pointermove', (e) => {
@@ -1304,6 +1460,8 @@ export function createBoardController(deps) {
       cardEl.style.left = `${d.curX}px`;
       cardEl.style.top = `${d.curY}px`;
       renderWires();
+      d.overChat = !!boardChat?.isPointOverChat?.(e.clientX, e.clientY);
+      boardChat?.setDragOver?.(d.overChat);
     } else if (d.type === 'order') {
       const rows = [...dom.orderList.querySelectorAll('.entry')];
       if (!rows.length) return;
@@ -1351,8 +1509,22 @@ export function createBoardController(deps) {
     }
 
     if (d.type === 'move') {
+      boardChat?.setDragOver?.(false);
       const meta = state.board?.cards?.[d.id];
-      if (e.type === 'pointercancel') {
+      if (e.type === 'pointerup' && d.overChat) {
+        // Dropped onto board chat: add as context ref without changing card x/y.
+        if (meta) {
+          meta.x = d.ox;
+          meta.y = d.oy;
+        }
+        const cardEl = dom.cards.querySelector(`.card[data-id="${CSS.escape(d.id)}"]`);
+        if (cardEl) {
+          cardEl.style.left = `${d.ox}px`;
+          cardEl.style.top = `${d.oy}px`;
+        }
+        renderWires();
+        boardChat?.handleCardDrop?.(d.id);
+      } else if (e.type === 'pointercancel') {
         if (meta) {
           meta.x = d.ox;
           meta.y = d.oy;
@@ -1405,10 +1577,10 @@ export function createBoardController(deps) {
   dom.zoomPct.onclick = () => zoomTo(1);
   dom.zoomFit.onclick = () => fitBoard(false);
 
-  function undoTidyLayout() {
-    const undo = state.lastLayoutUndo;
+  function undoTidyLayout(capturedUndo = null) {
+    const undo = capturedUndo || state.lastLayoutUndo;
     if (!undo || undo.path !== state.path || !state.board) return;
-    state.lastLayoutUndo = null;
+    if (state.lastLayoutUndo === undo) state.lastLayoutUndo = null;
     if (!canRestorePositions(state.board, undo.after)) {
       toast('Карточки уже двигали — прежние места не восстановлены');
       return;
@@ -1445,15 +1617,16 @@ export function createBoardController(deps) {
       {
         onSuccess: () => {
           if (state.path !== targetPath) return;
-          state.lastLayoutUndo = {
+          const undoSnap = {
             path: targetPath,
             before,
             after: cardPositionsSnapshot(state.board),
           };
+          state.lastLayoutUndo = undoSnap;
           fitBoard(false);
           toast('Карточки разложены по порядку', {
             actionLabel: 'Вернуть',
-            onAction: undoTidyLayout,
+            onAction: () => undoTidyLayout(undoSnap),
             duration: 9000,
           });
         },
@@ -1561,6 +1734,12 @@ export function createBoardController(deps) {
       nodes.push(el('p', { className: 'notice', text: info.error }));
     } else {
       nodes.push(modalOption('edit', 'Открыть в редакторе', () => handleOpenCard(id, 'board')));
+      nodes.push(
+        modalOption('spark', 'Спросить агента', () => {
+          closeModal();
+          boardChat?.openForCard(id);
+        }),
+      );
     }
 
     if (meta.kind === 'source' && !info.error) {
@@ -1811,7 +1990,7 @@ export function createBoardController(deps) {
     ]);
   }
 
-  function showCreateCardDialog() {
+  function showCreateCardDialog(atPos = null) {
     if (!state.board) return;
     const kindSelect = el(
       'select',
@@ -1888,7 +2067,9 @@ export function createBoardController(deps) {
         const wasEmpty = Object.keys(state.board.cards || {}).length === 0;
         const rects = allCardRects(state.board, state.sizes);
         const anchor = params.linkTo ? getRect(params.linkTo) : null;
-        const pos = findFreePosition(rects, params.kind, anchor);
+        const pos = atPos && Number.isFinite(atPos.x) && Number.isFinite(atPos.y)
+          ? { x: Math.round(atPos.x), y: Math.round(atPos.y) }
+          : findFreePosition(rects, params.kind, anchor);
         const body = {
           path: targetPath,
           kind: params.kind,
@@ -2160,6 +2341,118 @@ export function createBoardController(deps) {
     state.readerFingerprint = assembledTextFingerprint(res);
   }
 
+  function showReaderQuoteModal(slice) {
+    const paragraphs = slice.text
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const quoteInput = el('textarea', {
+      id: 'reader-quote-text',
+      placeholder: 'Выделите или оставьте нужную цитату из раздела…',
+    });
+    quoteInput.value = paragraphs[0] || slice.text.trim();
+
+    const picks = paragraphs.length > 1
+      ? el(
+          'div',
+          { className: 'quick-list' },
+          ...paragraphs.slice(0, 6).map((p, idx) =>
+            el('button', {
+              type: 'button',
+              className: 'quick-btn',
+              text: `Абзац ${idx + 1}: ${p.slice(0, 42)}${p.length > 42 ? '…' : ''}`,
+              onclick: () => {
+                quoteInput.value = p;
+                quoteInput.focus();
+              },
+            }),
+          ),
+        )
+      : null;
+
+    const form = el(
+      'form',
+      {},
+      picks,
+      el('label', {}, 'Цитата для вопроса агенту', quoteInput),
+      el(
+        'div',
+        { className: 'row' },
+        el('button', { type: 'button', 'data-cancel': true, text: 'Отмена' }),
+        el('button', { type: 'submit', className: 'primary', text: 'Спросить по цитате' }),
+      ),
+    );
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const text = quoteInput.value.trim();
+      if (!text) {
+        quoteInput.focus();
+        return;
+      }
+      const start = Math.max(0, slice.text.indexOf(text));
+      const end = start + text.length;
+      closeModal();
+      boardChat?.openForExcerpt({ type: 'excerpt', id: slice.id, text, start, end });
+    };
+    openModal([...modalHeader('Цитата из раздела', cardTitleText(slice.id)), form], '#reader-quote-text');
+  }
+
+  function updateReaderSelectionButton() {
+    if (state.mode !== 'read') {
+      hideSelectionAsk();
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      hideSelectionAsk();
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      hideSelectionAsk();
+      return;
+    }
+    const anchorEl = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const fragEl = anchorEl?.closest?.('#reading .fragment[data-id]');
+    if (!fragEl) {
+      hideSelectionAsk();
+      return;
+    }
+    const cardId = fragEl.dataset.id;
+    const slice = sliceAssembledText(state.readerText, state.readerRanges).find((s) => s.id === cardId);
+    const raw = slice?.text || '';
+    const idx = raw.indexOf(text);
+    const start = idx >= 0 ? idx : 0;
+    const end = start + text.length;
+    state.pendingSelectionExcerpt = { type: 'excerpt', id: cardId, text, start, end };
+
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) {
+      hideSelectionAsk();
+      return;
+    }
+    dom.selectionAsk.hidden = false;
+    const bw = dom.selectionAsk.offsetWidth || 98;
+    const bh = dom.selectionAsk.offsetHeight || 32;
+    const left = Math.max(8, Math.min(Math.round(rect.left + rect.width / 2 - bw / 2), window.innerWidth - bw - 8));
+    const top = Math.max(8, rect.top - bh - 8);
+    dom.selectionAsk.style.left = `${left}px`;
+    dom.selectionAsk.style.top = `${top}px`;
+  }
+
+  dom.reader.addEventListener('mouseup', () => requestAnimationFrame(updateReaderSelectionButton));
+  dom.reader.addEventListener('keyup', () => requestAnimationFrame(updateReaderSelectionButton));
+  dom.reader.addEventListener('scroll', hideSelectionAsk);
+  dom.selectionAskBtn?.addEventListener('click', () => {
+    if (state.mode !== 'read' || !state.pendingSelectionExcerpt) return;
+    const ref = state.pendingSelectionExcerpt;
+    hideSelectionAsk();
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {}
+    boardChat?.openForExcerpt(ref);
+  });
+
   function renderReader() {
     const slices = sliceAssembledText(state.readerText, state.readerRanges);
     const frag = document.createDocumentFragment();
@@ -2167,8 +2460,18 @@ export function createBoardController(deps) {
       el(
         'div',
         { className: 'folio' },
-        makeIcon('file', 15),
-        el('span', { text: 'Только чтение · Щелчок открывает раздел' }),
+        el('span', { className: 'reader-folio-left' }, makeIcon('file', 15), el('span', { text: 'Только чтение · Щелчок открывает раздел' })),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'reader-ask-btn',
+            id: 'reader-ask-doc',
+            onclick: () => boardChat?.openForDocument(),
+          },
+          makeIcon('spark', 14),
+          el('span', { text: 'Спросить по тексту' }),
+        ),
       ),
     );
 
@@ -2194,7 +2497,22 @@ export function createBoardController(deps) {
             handleOpenCard(slice.id, 'read');
           }
         };
-        frag.appendChild(sec);
+        const quoteBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'fragment-quote-btn',
+            title: 'Выбрать цитату из раздела для агента',
+            'aria-label': `Спросить по цитате из раздела «${cardTitleText(slice.id)}»`,
+            onclick: (e) => {
+              e.stopPropagation();
+              showReaderQuoteModal(slice);
+            },
+          },
+          makeIcon('quote', 13),
+          el('span', { text: 'Цитата' }),
+        );
+        frag.appendChild(el('div', { className: 'fragment-wrap' }, sec, quoteBtn));
       }
     }
     dom.reading.replaceChildren(frag);
@@ -2319,13 +2637,15 @@ export function createBoardController(deps) {
   function showKeyboardHelp() {
     const items = [
       ['Tab · Shift Tab', 'Обойти элементы и карточки'],
-      ['Enter · Пробел', 'Открыть карточку в редакторе'],
+      ['Enter на поле', 'Меню «Карточка / Диалог» в центре экрана'],
+      ['Enter · Пробел на карточке', 'Открыть карточку в редакторе'],
+      ['⌘ / Ctrl + Enter', 'Спросить агента по выделенному тексту'],
       ['Alt + ↑ ↓', 'Изменить порядок в списке разделов'],
       ['Alt + стрелки', 'Сдвинуть карточку на доске'],
       ['Стрелки · Колесо', 'Переместить обзор на поле'],
       ['⌘ / Ctrl + колесо · + · − · 0', 'Масштаб и показать все карточки'],
       ['N', 'Создать карточку'],
-      ['Esc', 'Отменить связь, закрыть окно, свернуть список или вернуться на доску'],
+      ['Esc', 'Закрыть меню/диалог, отменить связь или вернуться на доску'],
     ];
     const dl = el('dl');
     for (const [k, desc] of items) {
@@ -2342,7 +2662,23 @@ export function createBoardController(deps) {
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
 
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && state.mode === 'read') {
+      updateReaderSelectionButton();
+      if (state.pendingSelectionExcerpt) {
+        e.preventDefault();
+        const ref = state.pendingSelectionExcerpt;
+        hideSelectionAsk();
+        boardChat?.openForExcerpt(ref);
+      }
+      return;
+    }
+
     if (e.key === 'Escape') {
+      if (dom.ctxMenu && !dom.ctxMenu.hidden) {
+        e.preventDefault();
+        hideContextMenu({ restoreFocus: true });
+        return;
+      }
       if (!dom.tip.hidden) {
         e.preventDefault();
         hideTip();
@@ -2350,6 +2686,11 @@ export function createBoardController(deps) {
       }
       if (cancelLinkDrag()) {
         e.preventDefault();
+        return;
+      }
+      if (boardChat?.getPlace?.() === 'float') {
+        e.preventDefault();
+        boardChat.closeToBubble();
         return;
       }
       if (document.querySelector('details[open]')) return;
@@ -2363,6 +2704,12 @@ export function createBoardController(deps) {
     }
 
     if (state.mode !== 'board' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target === dom.plane && e.key === 'Enter') {
+      e.preventDefault();
+      const r = dom.plane.getBoundingClientRect();
+      showCanvasActionMenu(r.left + r.width / 2, r.top + r.height / 2);
+      return;
+    }
     if (e.key === '?') {
       e.preventDefault();
       showKeyboardHelp();
@@ -2414,6 +2761,7 @@ export function createBoardController(deps) {
       if (!preserveView || !sameBoard) {
         fitBoard(true);
       }
+      boardChat?.setActiveBoard?.(boardPath);
       syncHash(boardHash(boardPath), historyMode);
       refreshLibrary().catch(() => {});
       return true;
@@ -2445,6 +2793,7 @@ export function createBoardController(deps) {
       state.lastLayoutUndo = null;
       state.needsFitOnReturn = true;
       applySnapshot(snap);
+      boardChat?.setActiveBoard?.(boardPath);
       refreshLibrary().catch(() => {});
       return handleOpenCard(cardId, 'board', { historyMode });
     } catch (e) {
@@ -2799,6 +3148,14 @@ export function createBoardController(deps) {
       text: 'К разделу',
       onclick: () => handleOpenCard(modalSt.sectionId, 'board'),
     });
+    const askAnalysisBtn = el('button', {
+      type: 'button',
+      text: 'Спросить по выводу',
+      onclick: () => {
+        closeModal();
+        boardChat?.openForAnalysis?.(cardId, modalSt.sectionId);
+      },
+    });
     const rerunBtn = el('button', {
       type: 'button',
       className: 'primary',
@@ -2806,7 +3163,7 @@ export function createBoardController(deps) {
       onclick: () => startAnalysis(cardId, modalSt.sectionId, { force: true, silent: false }),
     });
 
-    const actionsRow = el('div', { className: 'row analysis-actions' }, openCardBtn, openUrlBtn, toSectionBtn, rerunBtn);
+    const actionsRow = el('div', { className: 'row analysis-actions' }, openCardBtn, openUrlBtn, toSectionBtn, askAnalysisBtn, rerunBtn);
 
     const modalSt = {
       cardId,
@@ -2841,7 +3198,88 @@ export function createBoardController(deps) {
     state.fingerprint = '';
     state.lastLayoutUndo = null;
     state.needsFitOnReturn = false;
+    state.bornIds.clear();
+    state.refIds.clear();
+    boardChat?.detachBoard?.();
     applyModeUI('doc');
+  }
+
+  async function refreshFromServer() {
+    if (!state.path) return false;
+    const targetPath = state.path;
+    const snap = await fetchSnapshot(targetPath);
+    if (state.path !== targetPath) return false;
+    applySnapshot(snap);
+    if (state.mode === 'board') {
+      renderBoard({ preserveFocus: true });
+      refreshOpenAnalysisModal();
+    } else if (state.mode === 'read') {
+      const prevScroll = dom.reader.scrollTop;
+      await loadAssembledText();
+      if (state.mode === 'read' && state.path === targetPath) {
+        renderReader();
+        dom.reader.scrollTop = prevScroll;
+      }
+    }
+    return true;
+  }
+
+  function highlightBorn(ids) {
+    state.bornIds = new Set(ids || []);
+    dom.cards.querySelectorAll('.card[data-id]').forEach((cardEl) => {
+      cardEl.classList.toggle('born', state.bornIds.has(cardEl.dataset.id));
+    });
+  }
+
+  function paintRefCards(ids) {
+    state.refIds = new Set(ids || []);
+    dom.cards.querySelectorAll('.card[data-id]').forEach((cardEl) => {
+      cardEl.classList.toggle('ref', state.refIds.has(cardEl.dataset.id));
+    });
+  }
+
+  function getPlaneRect() {
+    const r = dom.plane.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }
+
+  function getCardScreenRect(id) {
+    const cardEl = dom.cards.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+    if (!cardEl) return null;
+    const r = cardEl.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }
+
+  function toScreen(wx, wy) {
+    const r = dom.plane.getBoundingClientRect();
+    return {
+      x: r.left + state.view.dx + wx * state.view.zoom,
+      y: r.top + state.view.dy + wy * state.view.zoom,
+    };
+  }
+
+  function toWorld(clientX, clientY) {
+    return screenToWorld(state.view, clientX, clientY, dom.plane.getBoundingClientRect());
+  }
+
+  function panCardAboveChat(cardId, chatTopPx) {
+    const cardRectScreen = getCardScreenRect(cardId);
+    const plane = getPlaneRect();
+    if (!cardRectScreen || !plane.height) return;
+    const maxBottom = chatTopPx - 14;
+    if (cardRectScreen.bottom > maxBottom) {
+      const shiftY = maxBottom - cardRectScreen.bottom;
+      const minTop = plane.top + 12;
+      const clampedShift = cardRectScreen.top + shiftY < minTop ? minTop - cardRectScreen.top : shiftY;
+      state.view.dy += clampedShift;
+      // Also center card horizontally if it's clipped off screen.
+      const cardMidX = (cardRectScreen.left + cardRectScreen.right) / 2;
+      const planeMidX = plane.left + plane.width / 2;
+      if (cardRectScreen.left < plane.left + 8 || cardRectScreen.right > plane.right - 8) {
+        state.view.dx += planeMidX - cardMidX;
+      }
+      paintTransform();
+    }
   }
 
   async function poll() {
@@ -2901,8 +3339,28 @@ export function createBoardController(deps) {
     returnFromCard,
     showCreateBoardDialog,
     poll,
+    setBoardChat: (ctrl) => { boardChat = ctrl; },
     getActiveBoardPath: () => state.path,
     getActiveCardId: () => state.activeCardId,
     getMode: () => state.mode,
+    getBoard: () => state.board,
+    getRev: () => state.rev,
+    getAnalyses: () => state.analyses,
+    getCardTitle: cardTitleText,
+    getCardWorldRect: getRect,
+    getCardScreenRect,
+    getPlaneRect,
+    toScreen,
+    toWorld,
+    panCardAboveChat,
+    focusCard,
+    highlightBorn,
+    paintRefCards,
+    triggerAnalyses,
+    refreshFromServer,
+    openModal,
+    closeModal,
+    showContextMenu,
+    hideContextMenu,
   };
 }

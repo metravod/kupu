@@ -25,7 +25,10 @@ by: devin/swe-2-1-medium
 - [Релиз v0.3.0](https://github.com/metravod/kupu/releases/tag/v0.3.0) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.3.0 --repo metravod/kupu · seen 2026-12-29
 
 ## Now
-Опубликован [макет агента на доске](threads/board-chat-design.md) с оформлением Zori Desktop. HTML и заметки для frontend в Zori (art-203, art-204).
+Интерфейс агента на доске и оформление Zori Desktop реализованы и независимо приняты QA как готовые к пробе человеком. Один диалог доски работает в плавающем окне, панели, сплошном тексте и редакторе карточки; контекст прикрепляется чипами карточки, цитаты, разбора или документа; очередь продолжает работу при закрытом окне, а предложения `kupu-board` применяются выборочно и откатываются на сервере.
+**Verified:** 2026-12-29 · 43 JS-теста (`web/*.test.mjs`), 104 Rust-теста (`cargo test --all-targets`), `clippy -D warnings`, регрессии `board-check.cjs` и `board-links-check.cjs`, сквозной Playwright-прогон 30/30 с живым `codex`; независимая QA проверила очередь, отмену, облачко, уведомления по явному разрешению, частичное применение, undo, реальные 409, обе темы и 390 px, плюс живой codex → [web/board-chat.js](../web/board-chat.js).
+**Known issue:** на экранах до 500 px закреплённый диалог схлопывает текстовую область; обход — плавающий режим или закрыть панель.
+**Not verified:** нативные системные уведомления macOS Notification Center; живые прогоны `coddy`/`opencode` для board chat (в UI для `opencode` показано предупреждение об отсутствии write confinement); реальные телефоны и трекпад.
 Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.3.0: редактор markdown с чатом,
 доска карточек, фоновый разбор источников, сборка доски в документ и backend агента на доске. Проверки по датам: [log](log.md).
 В master и релизе (D11–D13):
@@ -35,14 +38,14 @@ by: devin/swe-2-1-medium
   Backend исправлен по приёмке: пустой заголовок не разбирается, `fetch_error` виден, повтор не затирает готовый разбор.
   **Verified:** 2026-12-28 · живой codex на 8 источниках и из интерфейса (Уагаду → «Спорит»), живой DOI 403 через HTTP, 38 JS-тестов, 73 Rust unit + 15 `analysis` + `shared_chat`, clippy, Chromium со всеми подменёнными состояниями → [разбор](threads/source-analysis.md).
 
-В master и релизе v0.3.0 backend агента на доске (этап 3): один диалог на доску с refs, очередью и восстановлением; предложения `kupu-board` с применением/undo; codex работает в папке доски через свежие confined invocations, coddy получает `accept_edits`, opencode пока без write confinement. Web UI для этого backend ещё не подключён.
+В master и релизе v0.3.0 backend агента на доске (этап 3): один диалог на доску с refs, очередью и восстановлением; предложения `kupu-board` с применением/undo; codex работает в папке доски через свежие confined invocations, coddy получает `accept_edits`, opencode пока без write confinement.
 **Verified:** 2026-12-28 · живой codex на копии статьи (10 разделов, 19 источников, byte-exact split, продолжение после перезапуска), 77 Rust unit + 15 `analysis` + 4 `board_chat` + 7 `board_proposals` + `shared_chat`, clippy → [src/board_chat.rs](../src/board_chat.rs).
-**Verified:** 2026-12-29 · release gates: те же Rust tests, 62 JS tests, clippy `-D warnings`, release build, server smoke, скачанные архивы по SHA256SUMS.
-**Not verified:** живой цикл протокола правок с переподключением SSE, реальные телефоны и трекпад; повседневная работа v0.3.0 на машине человека; coddy/opencode на живых моделях для board chat.
+**Verified:** 2026-12-29 · release gates v0.3.0: те же Rust tests, 62 JS tests, clippy `-D warnings`, release build, server smoke, скачанные архивы по SHA256SUMS.
+**Not verified:** живой цикл протокола правок с переподключением SSE; повседневная работа v0.3.0 на машине человека.
 
 ## Next
-- Принять макет агента на доске и сверить его с серверным контрактом этапа 3.
-- Доска с карточками (D11): этап 1 и [разбор источников](threads/source-analysis.md) (D13) вошли в v0.2.1; backend агента на доске вошёл в v0.3.0 без web UI, дальше приёмка макета/API, frontend этапа 3, проба человека и этап 2б — раздел с карточками по бокам.
+- Починить закреплённый диалог доски на экранах до 500 px: сейчас он схлопывает текстовую область.
+- Доска с карточками (D11): этап 1 и [разбор источников](threads/source-analysis.md) (D13) вошли в v0.2.1; backend агента на доске вошёл в v0.3.0, frontend этапа 3 реализован и принят QA, дальше проба человека и этап 2б — раздел с карточками по бокам.
   См. [thread](threads/board-workspace.md).
 - Проверить живой цикл с обновлённым протоколом и переподключение SSE.
   См. [thread](threads/live-inline-review.md).

@@ -3,6 +3,7 @@ import { liveMarkdown } from './live-markdown.mjs';
 import { reviewGroups, changes, singleChange, rebase, revert, baseline, merge } from './review.mjs';
 import { docHash, parseLocationHash } from './board.mjs';
 import { createBoardController } from './canvas.js';
+import { createBoardChatController } from './board-chat.js';
 const $ = s => document.querySelector(s);
 const el = { files: $('#files'), text: $('#text'), preview: $('#preview'), docname: $('#docname'),
   dirty: $('#dirty'), log: $('#log'), q: $('#q'), send: $('#send'), status: $('#status'),
@@ -90,6 +91,7 @@ function revertHash() {
 
 // ---------------------------------------------------------------- files ----
 let board;
+let boardChat;
 
 function syncLibrarySelection() {
   const activeBoard = board?.getMode() !== 'doc' ? board?.getActiveBoardPath() : null;
@@ -200,6 +202,10 @@ async function openDoc(path, opts = {}) {
     cm.clearHistory(); selectRange(0, 0); cm.scrollTo(0, 0); refreshChip();
     if (!opts.fromBoard) syncHash(docHash(path), opts.historyMode ?? 'push');
     syncLibrarySelection();
+    if (opts.fromBoard) {
+      setChatBusy(false);
+      return true;
+    }
     const { ids } = await api.get('/api/chats?doc=' + encodeURIComponent(path));
     if (generation !== current) return true;
     if (ids.length) connect(ids[ids.length - 1]);
@@ -468,8 +474,73 @@ $('#discuss').onclick = () => {
   const mark = active;
   selectRange(mark.start, mark.start + mark.after.length);
   st.discussion = { start:mark.start, end:mark.start + mark.after.length, text:mark.after || mark.before, before:mark.before, deleted:!mark.after };
-  refreshChip(); hideMenu(); toggleChat(true); el.q.focus();
+  refreshChip(); hideMenu();
+  if (board?.getMode() === 'card-edit' && board.getActiveCardId()) {
+    boardChat?.openForExcerpt({
+      type: 'excerpt',
+      id: board.getActiveCardId(),
+      text: st.discussion.text,
+      start: st.discussion.start,
+      end: st.discussion.end,
+    });
+    return;
+  }
+  toggleChat(true); el.q.focus();
 };
+
+const selectionAskBox = $('#selection-ask');
+const selectionAskBtn = $('#selection-ask-btn');
+function hideEditorSelectionAsk() {
+  if (board?.getMode() === 'card-edit' && selectionAskBox) selectionAskBox.hidden = true;
+}
+function updateEditorSelectionAsk() {
+  if (board?.getMode() !== 'card-edit' || !selectionAskBox) return;
+  const ex = excerptNow();
+  if (!ex || document.body.classList.contains('preview')) {
+    selectionAskBox.hidden = true;
+    return;
+  }
+  const coords = cm.cursorCoords(cm.getCursor('from'), 'window');
+  if (!coords) {
+    selectionAskBox.hidden = true;
+    return;
+  }
+  selectionAskBox.hidden = false;
+  const bw = selectionAskBox.offsetWidth || 98;
+  const bh = selectionAskBox.offsetHeight || 32;
+  const left = Math.max(8, Math.min(Math.round(coords.left), innerWidth - bw - 8));
+  const top = Math.max(8, Math.round(coords.top - bh - 8));
+  selectionAskBox.style.left = left + 'px';
+  selectionAskBox.style.top = top + 'px';
+}
+function askFromEditorSelection() {
+  if (board?.getMode() !== 'card-edit') return false;
+  const cardId = board.getActiveCardId();
+  const ex = excerptNow();
+  if (!cardId || !ex) return false;
+  if (selectionAskBox) selectionAskBox.hidden = true;
+  boardChat?.openForExcerpt({
+    type: 'excerpt',
+    id: cardId,
+    text: ex.text,
+    start: ex.start,
+    end: ex.end,
+  });
+  return true;
+}
+selectionAskBtn?.addEventListener('click', () => {
+  if (board?.getMode() === 'card-edit') askFromEditorSelection();
+});
+$('#ask-card-editor')?.addEventListener('click', () => {
+  if (board?.getMode() !== 'card-edit') return;
+  const cardId = board.getActiveCardId();
+  if (!cardId) return;
+  if (!askFromEditorSelection()) {
+    boardChat?.openForCard(cardId, { place: 'dock' });
+  }
+});
+cm.on('cursorActivity', updateEditorSelectionAsk);
+cm.on('scroll', hideEditorSelectionAsk);
 
 // -------------------------------------------------------------- chat ----
 function setStatus(msg, busy) { el.status.textContent = msg; el.status.classList.toggle('busy', !!busy); }
@@ -917,6 +988,8 @@ cm.addKeyMap({
   'Cmd-I':() => emphasis('*'), 'Ctrl-I':() => emphasis('*'),
   'Cmd-S':() => save(), 'Ctrl-S':() => save(),
   'Cmd-P':() => setPreview(true), 'Ctrl-P':() => setPreview(true),
+  'Cmd-Enter':() => { if (!askFromEditorSelection()) return CodeMirror.Pass; },
+  'Ctrl-Enter':() => { if (!askFromEditorSelection()) return CodeMirror.Pass; },
   Tab:false, 'Shift-Tab':false, Esc:false,
 });
 
@@ -962,6 +1035,8 @@ board = createBoardController({
     return true;
   },
   onModeChange: (mode) => {
+    const askCardBtn = $('#ask-card-editor');
+    if (askCardBtn) askCardBtn.hidden = mode !== 'card-edit';
     if (mode === 'board' || mode === 'read') {
       if (st.doc) clearOpenDoc();
       if (document.body.classList.contains('focus-mode')) setFocusMode(false);
@@ -973,6 +1048,18 @@ board = createBoardController({
     syncLibrarySelection();
   },
 });
+
+boardChat = createBoardChatController({
+  api,
+  toast,
+  getBoardApi: () => board,
+  onAgentMaybeEditedCard: () => {
+    if (board?.getMode() === 'card-edit' && st.doc) {
+      poll();
+    }
+  },
+});
+board.setBoardChat(boardChat);
 
 async function leaveCardToBoard(historyMode = 'push') {
   if (st.saving) return false;

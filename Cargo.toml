@@ -1,6 +1,6 @@
 [package]
 name = "kupu"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "A plain markdown editor with a chat sidecar: highlight a passage, ask a CLI agent about it, let it edit the document."
 license = "MIT"

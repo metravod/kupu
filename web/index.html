@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#131820">
+<meta name="theme-color" content="#111114">
 <script>
 try {
   if (localStorage.getItem('sumi.theme') === 'light') {
     document.documentElement.dataset.theme = 'light';
-    document.querySelector('meta[name="theme-color"]').content = '#f7f8fa';
+    document.querySelector('meta[name="theme-color"]').content = '#f7f6fa';
   }
 } catch {}
 </script>
@@ -43,6 +43,9 @@ try {
   </nav>
   <div class="tools">
     <button id="board-new-card" type="button" title="Новая карточка (N)" aria-label="Новая карточка" hidden></button>
+    <button id="board-dialog-btn" type="button" title="Диалог с агентом" aria-label="Диалог с агентом" aria-expanded="false" hidden>
+      <span id="board-chat-unread" class="badge-dot" hidden></span>
+    </button>
     <button id="board-build" type="button" class="primary" hidden>Собрать .md</button>
     <details id="writing-tools"><summary>Текст <span class="chevron">⌄</span></summary>
       <div class="popover writing-tools">
@@ -64,13 +67,15 @@ try {
       <div id="order-list"></div>
     </div>
     <button id="unplaced-btn" type="button" class="panel" hidden></button>
-    <div id="plane" tabindex="0" aria-label="Поле доски. Стрелки перемещают обзор, Tab переводит фокус на карточки.">
+    <div id="plane" tabindex="0" aria-label="Поле доски. Двойной щелчок или Enter открывает меню, стрелки перемещают обзор, Tab переводит фокус на карточки.">
       <div id="world">
         <svg id="wires" width="1" height="1" aria-hidden="true"></svg>
         <div id="cards"></div>
       </div>
+      <div id="board-reticle" aria-hidden="true"></div>
     </div>
     <section id="board-empty" hidden></section>
+    <button id="board-chat-bubble" type="button" class="panel" hidden></button>
     <div id="board-bar">
       <div class="cluster panel" id="board-zoom">
         <button id="zoom-out" type="button" title="Уменьшить" aria-label="Уменьшить"></button>
@@ -80,11 +85,12 @@ try {
         <button id="zoom-fit" type="button" title="Показать все карточки" aria-label="Показать все карточки"></button>
         <button id="board-tidy" type="button" title="Разложить по порядку" aria-label="Разложить по порядку"></button>
       </div>
-      <div class="legend" id="board-legend">
-        <svg width="33" height="12" viewBox="0 0 33 12" aria-hidden="true"><path d="M1 6H29M24 1L30 6 24 11" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>
-        Порядок разделов
-        <svg width="33" height="12" aria-hidden="true"><path d="M0 6H33" class="tether"/></svg>
-        Относится к
+      <div class="cv-hint panel" id="board-hint">Двойной щелчок или <kbd>Enter</kbd> на поле</div>
+      <div class="legend panel" id="board-legend">
+        <svg width="26" height="12" viewBox="0 0 26 12" aria-hidden="true"><path d="M1 6H22M17 1L23 6 17 11" fill="none" stroke="var(--purple)" stroke-width="2"/></svg>
+        Порядок
+        <svg width="24" height="12" aria-hidden="true"><path d="M0 6H24" class="tether"/></svg>
+        Связь
       </div>
       <div class="cluster panel">
         <button id="board-keys" type="button" title="Управление с клавиатуры (?)" aria-label="Управление с клавиатуры"></button>
@@ -94,7 +100,12 @@ try {
   <div id="reader" hidden><article id="reading"></article></div>
   <section id="editor" aria-labelledby="docname">
     <div id="paper-head">
-      <div class="folio"><span class="file-icon" aria-hidden="true"></span><span id="filepath">Документы</span><button id="leave-focus" hidden>Выйти из фокуса <kbd>Esc</kbd></button></div>
+      <div class="folio">
+        <span class="file-icon" aria-hidden="true"></span>
+        <span id="filepath">Документы</span>
+        <button id="ask-card-editor" type="button" hidden>Спросить</button>
+        <button id="leave-focus" hidden>Выйти из фокуса <kbd>Esc</kbd></button>
+      </div>
       <h1 id="docname">Новый текст</h1>
       <div class="byline">
         <button id="review-count" hidden></button>
@@ -136,7 +147,40 @@ try {
       </div>
     </form>
   </aside>
+  <aside id="board-chat-dock" aria-label="Панель диалога доски" hidden></aside>
 </main>
+<div id="board-menu-scrim" hidden></div>
+<div id="board-ctx-menu" class="board-menu" role="menu" hidden></div>
+<div id="selection-ask" hidden><button id="selection-ask-btn" type="button" class="primary">Спросить</button></div>
+<div id="board-chat-float" hidden></div>
+<section id="board-chat" class="bchat" aria-label="Диалог доски" hidden>
+  <div class="bchat-head">
+    <span class="bchat-spark" id="bchat-spark" aria-hidden="true"></span>
+    <b>Диалог с агентом</b>
+    <span id="bchat-status" class="bchat-status" role="status"></span>
+    <div class="bchat-actions">
+      <button id="bchat-notify" type="button" class="icon-btn" aria-label="Уведомления" title="Уведомления"></button>
+      <button id="bchat-new" type="button" class="icon-btn" aria-label="Новый диалог" title="Новый диалог"></button>
+      <button id="bchat-dock-toggle" type="button" class="icon-btn" aria-label="Развернуть в панель" title="Развернуть в панель"></button>
+      <button id="bchat-close" type="button" class="icon-btn" aria-label="Закрыть диалог" title="Закрыть диалог"></button>
+    </div>
+  </div>
+  <div class="bchat-pickers">
+    <select id="bchat-harness" aria-label="Харнесс доски" title="Харнесс"></select>
+    <select id="bchat-model" aria-label="Модель доски" title="Модель"><option value="">По умолчанию</option></select>
+  </div>
+  <div id="bchat-harness-note" class="bchat-note" hidden></div>
+  <div id="bchat-log" class="bchat-log" role="log" aria-live="polite" aria-label="Сообщения диалога доски"></div>
+  <div class="bchat-compose">
+    <div id="bchat-refs" class="bchat-refs" aria-label="Контекст вопроса"></div>
+    <form id="bchat-form">
+      <label class="sr-only" for="bchat-input">Вопрос агенту</label>
+      <textarea id="bchat-input" rows="2" placeholder="Спросить по всей доске…"></textarea>
+      <button id="bchat-send" type="submit" class="primary" aria-label="Отправить вопрос" title="Отправить (Enter)"></button>
+    </form>
+    <div class="bchat-foot"><span>Enter — отправить · Shift + Enter — новая строка</span></div>
+  </div>
+</section>
 <div id="review-menu" role="group" aria-label="Правка агента" hidden>
   <div id="removed" hidden></div>
   <div class="row"><button id="accept">Принять</button><button id="undo">Откатить</button><button id="discuss">Уточнить в чате</button></div>
