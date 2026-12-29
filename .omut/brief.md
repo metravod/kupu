@@ -1,7 +1,7 @@
 ---
 status: active
-updated: 2026-12-28
-verified: 2026-12-28
+updated: 2026-12-29
+verified: 2026-12-29
 by: devin/swe-2-1-medium
 ---
 ## Why
@@ -20,14 +20,14 @@ by: devin/swe-2-1-medium
 папки, контракт редактирования, UI (`web/index.html`).
 
 ## Where it lives
-- [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-28
-- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0` · seen 2026-12-28: формула обновлена до v0.2.1 workflow `Update Kupu` (`ruby -c` зелёный). Либо `cargo install --git https://github.com/metravod/kupu`.
-- [Релиз v0.2.1](https://github.com/metravod/kupu/releases/tag/v0.2.1) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.2.1 --repo metravod/kupu · seen 2026-12-28
+- [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-29
+- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0` · seen 2026-12-29: формула обновлена до v0.3.0 workflow `Update Kupu` (`ruby -c` зелёный). Либо `cargo install --git https://github.com/metravod/kupu`.
+- [Релиз v0.3.0](https://github.com/metravod/kupu/releases/tag/v0.3.0) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.3.0 --repo metravod/kupu · seen 2026-12-29
 
 ## Now
 Опубликован [макет агента на доске](threads/board-chat-design.md) с оформлением Zori Desktop. HTML и заметки для frontend в Zori (art-203, art-204).
-Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.2.1: редактор markdown с чатом,
-доска карточек, фоновый разбор источников, сборка доски в документ. Проверки по датам: [log](log.md).
+Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.3.0: редактор markdown с чатом,
+доска карточек, фоновый разбор источников, сборка доски в документ и backend агента на доске. Проверки по датам: [log](log.md).
 В master и релизе (D11–D13):
 - **доска**: документ раскладывается на карточки, порядок разделов, связи, сплошной текст, `kupu build`.
   **Verified:** 2026-12-28 · Rust- и JS-тесты, Chromium, живой агент из карточки → [доска](threads/board-workspace.md);
@@ -35,13 +35,14 @@ by: devin/swe-2-1-medium
   Backend исправлен по приёмке: пустой заголовок не разбирается, `fetch_error` виден, повтор не затирает готовый разбор.
   **Verified:** 2026-12-28 · живой codex на 8 источниках и из интерфейса (Уагаду → «Спорит»), живой DOI 403 через HTTP, 38 JS-тестов, 73 Rust unit + 15 `analysis` + `shared_chat`, clippy, Chromium со всеми подменёнными состояниями → [разбор](threads/source-analysis.md).
 
-В crew worktree сверх v0.2.1 готов backend агента на доске (этап 3): один диалог на доску с refs, очередью и восстановлением; предложения `kupu-board` с применением/undo; codex работает в папке доски через свежие confined invocations, coddy получает `accept_edits`, opencode пока без write confinement.
+В master и релизе v0.3.0 backend агента на доске (этап 3): один диалог на доску с refs, очередью и восстановлением; предложения `kupu-board` с применением/undo; codex работает в папке доски через свежие confined invocations, coddy получает `accept_edits`, opencode пока без write confinement. Web UI для этого backend ещё не подключён.
 **Verified:** 2026-12-28 · живой codex на копии статьи (10 разделов, 19 источников, byte-exact split, продолжение после перезапуска), 77 Rust unit + 15 `analysis` + 4 `board_chat` + 7 `board_proposals` + `shared_chat`, clippy → [src/board_chat.rs](../src/board_chat.rs).
-**Not verified:** живой цикл протокола правок с переподключением SSE, реальные телефоны и трекпад; повседневная работа v0.2.1 на машине человека; coddy/opencode на живых моделях для board chat.
+**Verified:** 2026-12-29 · release gates: те же Rust tests, 62 JS tests, clippy `-D warnings`, release build, server smoke, скачанные архивы по SHA256SUMS.
+**Not verified:** живой цикл протокола правок с переподключением SSE, реальные телефоны и трекпад; повседневная работа v0.3.0 на машине человека; coddy/opencode на живых моделях для board chat.
 
 ## Next
 - Принять макет агента на доске и сверить его с серверным контрактом этапа 3.
-- Доска с карточками (D11): этап 1 и [разбор источников](threads/source-analysis.md) (D13) вошли в v0.2.1; backend агента на доске готов к приёмке, дальше frontend этапа 3, проба человека и этап 2б — раздел с карточками по бокам.
+- Доска с карточками (D11): этап 1 и [разбор источников](threads/source-analysis.md) (D13) вошли в v0.2.1; backend агента на доске вошёл в v0.3.0 без web UI, дальше приёмка макета/API, frontend этапа 3, проба человека и этап 2б — раздел с карточками по бокам.
   См. [thread](threads/board-workspace.md).
 - Проверить живой цикл с обновлённым протоколом и переподключение SSE.
   См. [thread](threads/live-inline-review.md).
