@@ -21,16 +21,16 @@ by: devin/swe-2-1-medium
 
 ## Where it lives
 - [Публичный репозиторий](https://github.com/metravod/kupu), ветка master · how: gh repo view metravod/kupu · seen 2026-12-29
-- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0` · seen 2026-12-29: формула обновлена до v0.3.0 workflow `Update Kupu` (`ruby -c` зелёный). Либо `cargo install --git https://github.com/metravod/kupu`.
-- [Релиз v0.3.0](https://github.com/metravod/kupu/releases/tag/v0.3.0) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.3.0 --repo metravod/kupu · seen 2026-12-29
+- Установка из Homebrew: `brew install metravod/tap/kupu` (формула в [тапе](https://github.com/metravod/homebrew-tap), генерируется из релиза) · verified 2026-12-06: `brew test` и `kupu --version` → `kupu 0.1.0` · seen 2026-12-29: формула обновлена до v0.4.0 workflow `Update Kupu` (`ruby -c` зелёный). Либо `cargo install --git https://github.com/metravod/kupu`.
+- [Релиз v0.4.0](https://github.com/metravod/kupu/releases/tag/v0.4.0) — четыре архива (mac/linux × arm/intel) + SHA256SUMS · how: gh release view v0.4.0 --repo metravod/kupu · seen 2026-12-29
 
 ## Now
-Интерфейс агента на доске и оформление Zori Desktop реализованы и независимо приняты QA как готовые к пробе человеком. Один диалог доски работает в плавающем окне, панели, сплошном тексте и редакторе карточки; контекст прикрепляется чипами карточки, цитаты, разбора или документа; очередь продолжает работу при закрытом окне, а предложения `kupu-board` применяются выборочно и откатываются на сервере.
-**Verified:** 2026-12-29 · 43 JS-теста (`web/*.test.mjs`), 104 Rust-теста (`cargo test --all-targets`), `clippy -D warnings`, регрессии `board-check.cjs` и `board-links-check.cjs`, сквозной Playwright-прогон 30/30 с живым `codex`; независимая QA проверила очередь, отмену, облачко, уведомления по явному разрешению, частичное применение, undo, реальные 409, обе темы и 390 px, плюс живой codex → [web/board-chat.js](../web/board-chat.js).
+Интерфейс агента на доске и оформление Zori Desktop реализованы, независимо приняты QA и опубликованы в v0.4.0. Один диалог доски работает в плавающем окне, панели, сплошном тексте и редакторе карточки; контекст прикрепляется чипами карточки, цитаты, разбора или документа; очередь продолжает работу при закрытом окне, а предложения `kupu-board` применяются выборочно и откатываются на сервере.
+**Verified:** 2026-12-29 · 43 JS-теста (`web/*.test.mjs`), 104 Rust-теста (`cargo test --all-targets`), `clippy -D warnings`, регрессии `board-check.cjs` и `board-links-check.cjs`, сквозной Playwright-прогон 30/30 с живым `codex`; независимая QA проверила очередь, отмену, облачко, уведомления по явному разрешению, частичное применение, undo, реальные 409, обе темы и 390 px, плюс живой codex; release build, server smoke и скачанные архивы по SHA256SUMS зелёные → [web/board-chat.js](../web/board-chat.js).
 **Known issue:** на экранах до 500 px закреплённый диалог схлопывает текстовую область; обход — плавающий режим или закрыть панель.
 **Not verified:** нативные системные уведомления macOS Notification Center; живые прогоны `coddy`/`opencode` для board chat (в UI для `opencode` показано предупреждение об отсутствии write confinement); реальные телефоны и трекпад.
-Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.3.0: редактор markdown с чатом,
-доска карточек, фоновый разбор источников, сборка доски в документ и backend агента на доске. Проверки по датам: [log](log.md).
+Отдельный проект на zori `v0.5.2` (D9). Опубликован v0.4.0: редактор markdown с чатом,
+доска карточек, фоновый разбор источников, сборка доски в документ и агент на доске с пользовательским интерфейсом. Проверки по датам: [log](log.md).
 В master и релизе (D11–D13):
 - **доска**: документ раскладывается на карточки, порядок разделов, связи, сплошной текст, `kupu build`.
   **Verified:** 2026-12-28 · Rust- и JS-тесты, Chromium, живой агент из карточки → [доска](threads/board-workspace.md);
