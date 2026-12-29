@@ -80,6 +80,26 @@ pub struct ChatSpec {
     pub excerpt: Option<Excerpt>,
 }
 
+/// A lower-level launch description for chats whose prompt is composed by a
+/// caller other than the single-document editor. Board chats use this to pin
+/// the agent to the board directory and to pass harness-specific sandbox
+/// arguments while keeping the same transcript/restart machinery.
+pub struct ChatLaunch {
+    pub doc: String,
+    pub harness: String,
+    pub model: String,
+    pub first_message: String,
+    pub protocol: String,
+    pub cwd: PathBuf,
+    pub selection: Option<Excerpt>,
+    pub task_args: Vec<String>,
+    /// Start a fresh codex invocation for every turn instead of resuming the
+    /// harness-native session. Board chats need this because `codex exec
+    /// resume` cannot carry the workspace/network flags again; other harnesses
+    /// keep their native resume, with their own task args reapplied.
+    pub fresh_each_turn: bool,
+}
+
 /// The message handed to the agent: the excerpt, the question, and the
 /// contract. Composed here rather than in the browser so the shape is one
 /// thing, testable, and the same on the first turn and the twentieth.
@@ -191,12 +211,14 @@ pub struct ManagedChat {
     /// The excerpt the last question was asked about; a suggestion block
     /// applies to it.
     pub selection: Option<Excerpt>,
+    task_args: Vec<String>,
+    fresh_each_turn: bool,
 }
 
 /// Every chat, keyed by id. Cheap to share into handlers.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Chats {
-    inner: Mutex<HashMap<String, ManagedChat>>,
+    inner: Arc<Mutex<HashMap<String, ManagedChat>>>,
 }
 
 /// What the browser gets when it asks for a chat: the transcript and whether
@@ -315,10 +337,36 @@ fn transcript(snap: &RunState) -> Vec<TurnView> {
     turns
 }
 
+fn compact_board_history_text(text: &str) -> Option<String> {
+    let board_line = text.lines().next()?.to_string();
+    if !board_line.starts_with("Доска: ") {
+        return None;
+    }
+    let refs_marker = "Контекст refs:\n";
+    let question_marker = "\nВопрос автора:\n";
+    let refs_start = text.find(refs_marker)? + refs_marker.len();
+    let refs_end = text[refs_start..].find(question_marker)? + refs_start;
+    let question_start = refs_end + question_marker.len();
+    let question_end = text[question_start..]
+        .find("\n\n---\n")
+        .map(|i| question_start + i)
+        .unwrap_or(text.len());
+    Some(format!(
+        "{board_line}\n\nКонтекст refs:\n{}\nВопрос автора:\n{}",
+        &text[refs_start..refs_end],
+        &text[question_start..question_end]
+    ))
+}
+
 fn handoff_prompt(snap: &RunState, current: &str) -> Result<String> {
     let mut history = transcript(snap);
     for turn in &mut history {
-        if turn.role == "human" && turn.text.starts_with("Файл: ") {
+        if turn.role != "human" {
+            continue;
+        }
+        if let Some(compact) = compact_board_history_text(&turn.text) {
+            turn.text = compact;
+        } else if turn.text.starts_with("Файл: ") {
             if let Some(i) = turn.text.rfind("\n\n---\nТы — редактор текста в ") {
                 turn.text.truncate(i);
             }
@@ -355,31 +403,66 @@ impl Chats {
             question,
             excerpt,
         } = spec;
-        let model = model.trim().to_string();
-        validate_model(&harness, &model)?;
         if question.trim().is_empty() {
             bail!("a chat needs a first question");
         }
-
         let first = compose(&question, &doc, excerpt.as_ref());
+        self.start_launch(
+            runs_root,
+            ChatLaunch {
+                doc,
+                harness,
+                model,
+                first_message: first,
+                protocol: PROTOCOL.to_string(),
+                cwd: docs_root.to_path_buf(),
+                selection: excerpt,
+                task_args: vec![],
+                fresh_each_turn: false,
+            },
+        )
+        .await
+    }
+
+    /// Start a conversation whose first message and working directory were
+    /// already assembled by the caller. This is the shared implementation for
+    /// document chats and board chats.
+    pub async fn start_launch(&self, runs_root: &Path, launch: ChatLaunch) -> Result<String> {
+        let ChatLaunch {
+            doc,
+            harness,
+            model,
+            first_message,
+            protocol,
+            cwd,
+            selection,
+            task_args,
+            fresh_each_turn,
+        } = launch;
+        let model = model.trim().to_string();
+        validate_model(&harness, &model)?;
+        if first_message.trim().is_empty() {
+            bail!("a chat needs a first question");
+        }
 
         // The one-node flow, as data. `out:` carries the protocol for the
-        // first render; `compose` re-sends it on every later turn. Supervision
+        // first render; callers re-send it on every later turn. Supervision
         // is off: in a chat the human is present, so nobody should nudge,
         // retry, or park an ASK: question on their behalf.
         let flow_value = json!({
             "name": CHAT_FLOW,
-            "cwd": docs_root,
+            "cwd": cwd,
             "default_timeout_secs": TURN_TIMEOUT_SECS,
-            "inputs": { "message": first },
+            "inputs": { "message": first_message },
             "tasks": [{
                 "id": NODE,
                 "harness": harness,
                 "model": model,
                 "in": "${inputs.message}",
-                "out": PROTOCOL,
-                "cwd": docs_root,
+                "out": protocol,
+                "cwd": cwd,
                 "workspace": "flow",
+                "args": task_args,
                 "watchdog": { "ask": false, "nudges": 0, "retry": 0 }
             }]
         });
@@ -420,7 +503,7 @@ impl Chats {
         // which has no meaning here. We append the first turn by hand instead.
         run_state.is_chat = false;
         let emitter = Emitter::new(run_state);
-        emitter.append_turn(NODE, Role::Human, first.clone());
+        emitter.append_turn(NODE, Role::Human, first_message.clone());
 
         // Register before spawning: the browser may GET the chat immediately.
         self.guard().insert(
@@ -429,10 +512,12 @@ impl Chats {
                 emitter: emitter.clone(),
                 tracked: tracked.clone(),
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                doc: doc.to_string(),
+                doc,
                 harness: harness.to_string(),
                 model: model.clone(),
-                selection: excerpt,
+                selection,
+                task_args,
+                fresh_each_turn,
             },
         );
 
@@ -473,6 +558,30 @@ impl Chats {
         if question.trim().is_empty() {
             bail!("empty message");
         }
+        let doc = self
+            .guard()
+            .get(id)
+            .map(|chat| chat.doc.clone())
+            .with_context(|| format!("no such chat: {id}"))?;
+        let current = compose(question, &doc, excerpt.as_ref());
+        self.send_composed_with_model(id, &current, excerpt, harness, model)
+            .await
+    }
+
+    /// Send a follow-up whose text was already composed by the caller. Board
+    /// chats need this because their context and protocol differ from the
+    /// single-document editor while every session/restart rule stays the same.
+    pub async fn send_composed_with_model(
+        &self,
+        id: &str,
+        current: &str,
+        excerpt: Option<Excerpt>,
+        harness: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<()> {
+        if current.trim().is_empty() {
+            bail!("empty message");
+        }
         let mut chats = self.guard();
         let chat = chats
             .get_mut(id)
@@ -497,7 +606,9 @@ impl Chats {
             _ => bail!("specify both harness and model"),
         };
         validate_model(harness, model)?;
-        let fresh = previous.harness != harness
+        let force_fresh = chat.fresh_each_turn && harness == "codex";
+        let fresh = force_fresh
+            || previous.harness != harness
             || previous.model.as_deref() != Some(model)
             || previous.session.is_none()
             || previous.status != TaskStatus::Done;
@@ -506,7 +617,6 @@ impl Chats {
         } else {
             previous.id.clone()
         };
-        let current = compose(question, &chat.doc, excerpt.as_ref());
         let mut runner = chat.tracked.clone();
         // flow.json remains the original single-task template. Each driver gets
         // its own model, input and task id; session handles live in state.json.
@@ -514,6 +624,10 @@ impl Chats {
         task.id = node_id.clone();
         task.harness = harness.to_owned();
         task.model = Some(model.to_owned());
+        // Harness-specific launch flags are part of the chat contract, not of
+        // one turn. Reapply them after every handoff so a model switch does not
+        // silently fall back to a connector's permissive defaults.
+        task.args = chat.task_args.clone();
         if fresh {
             // A transcript can exceed the OS limit on a single argv element.
             // Use each CLI's bulk input on the first turn with the new model.
@@ -536,14 +650,14 @@ impl Chats {
         if fresh {
             runner
                 .inputs
-                .insert("message".into(), handoff_prompt(&snap, &current)?);
+                .insert("message".into(), handoff_prompt(&snap, current)?);
             let mut node = TaskNode::new(&node_id, harness, Some(model.to_owned()), false, vec![]);
             // zori claims the node itself and admits only a rerunnable status;
             // `Stale` here means a restart-interrupted turn, so not that one.
             node.status = TaskStatus::Stopped;
             node.turns.push(zori::state::Turn {
                 role: Role::Human,
-                text: current.clone(),
+                text: current.to_string(),
                 ts: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -562,11 +676,12 @@ impl Chats {
 
         let watcher = emitter.clone();
         let watched_id = node_id.clone();
+        let current_owned = current.to_string();
         let handle = tokio::spawn(async move {
             if fresh {
                 runner.rerun(&emitter, &node_id).await
             } else {
-                runner.steer(&emitter, &node_id, &current, None).await
+                runner.steer(&emitter, &node_id, &current_owned, None).await
             }
         });
         tokio::spawn(async move {
@@ -727,6 +842,11 @@ impl Chats {
                     }
                 };
             let node = active_node(&snap).ok();
+            let task_args = flow
+                .tasks
+                .first()
+                .map(|task| task.args.clone())
+                .unwrap_or_default();
             let (doc, harness, model, selection) = match node {
                 Some(n) => (
                     flow.inputs
@@ -739,6 +859,7 @@ impl Chats {
                 ),
                 None => continue,
             };
+            let fresh_each_turn = doc.starts_with("board:");
             let emitter = Emitter::new(snap);
             spawn_persister(emitter.subscribe(), dir.clone());
             self.guard().insert(
@@ -751,6 +872,8 @@ impl Chats {
                     harness,
                     model,
                     selection,
+                    task_args,
+                    fresh_each_turn,
                 },
             );
             loaded.push(entry.file_name().to_string_lossy().to_string());
@@ -762,7 +885,11 @@ impl Chats {
 /// Recover the document path from the composed first message ("Файл: x/y.md").
 fn doc_path_of(first_message: &str) -> Option<String> {
     let line = first_message.lines().next()?;
-    line.strip_prefix("Файл: ").map(|p| p.trim().to_string())
+    if let Some(path) = line.strip_prefix("Файл: ") {
+        return Some(path.trim().to_string());
+    }
+    line.strip_prefix("Доска: ")
+        .map(|p| format!("board:{}", p.trim()))
 }
 
 fn role_name(role: Role) -> &'static str {

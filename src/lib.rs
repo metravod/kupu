@@ -19,7 +19,9 @@
 
 pub mod analysis;
 pub mod board;
+pub mod board_chat;
 pub mod chat;
 pub mod docs;
+pub mod proposals;
 pub mod fetch;
 pub mod server;

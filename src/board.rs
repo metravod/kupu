@@ -871,7 +871,7 @@ fn slug_base(kind: CardKind, title: &str) -> String {
     }
 }
 
-fn allocate_card_id(
+pub(crate) fn allocate_card_id(
     root: &Path,
     board_rel: &str,
     kind: CardKind,

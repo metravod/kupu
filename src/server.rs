@@ -64,6 +64,7 @@ use serde_json::json;
 
 use crate::analysis::{Analyses, AnalyzeSpec};
 use crate::board;
+use crate::board_chat::{BoardChatSendSpec, BoardChats};
 use crate::chat::{ChatSpec, Chats, Excerpt};
 use crate::docs;
 
@@ -78,6 +79,7 @@ pub struct AppState {
     docs_root: PathBuf,
     runs_root: PathBuf,
     chats: Chats,
+    board_chats: BoardChats,
     analysis: Analyses,
     allowed_hosts: AllowedHosts,
     models_cache: Mutex<HashMap<String, (u64, zori::models::ModelList)>>,
@@ -116,7 +118,7 @@ impl IntoResponse for ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         let msg = format!("{e:#}");
-        let status = if msg.contains("conflict:") {
+        let status = if msg.contains("conflict:") || msg.contains("revision mismatch") {
             StatusCode::CONFLICT
         } else if msg.contains("no such") || msg.contains("already exists") {
             StatusCode::NOT_FOUND
@@ -243,10 +245,17 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
         Err(e) => eprintln!("warning: could not scan for prior chats: {e:#}"),
     }
 
+    let board_chats = BoardChats::default();
+    let board_chat_ids = board_chats.reload_all(&docs_root, &runs_root, &chats);
+    if !board_chat_ids.is_empty() {
+        println!("reloaded {} prior board chat(s)", board_chat_ids.len());
+    }
+
     let state = Arc::new(AppState {
         docs_root: docs_root.clone(),
         runs_root,
         chats,
+        board_chats,
         analysis: Analyses::default(),
         allowed_hosts: AllowedHosts::for_bind(bind),
         models_cache: Mutex::new(HashMap::new()),
@@ -331,6 +340,12 @@ pub async fn serve(docs_root: PathBuf, runs_root: PathBuf, bind: SocketAddr) -> 
         .route("/api/board/build", post(build_board))
         .route("/api/board/analysis", get(board_analysis))
         .route("/api/board/analyze", post(analyze_board))
+        .route("/api/board/chat", get(get_board_chat))
+        .route("/api/board/chat/send", post(send_board_chat))
+        .route("/api/board/chat/queued", axum::routing::delete(remove_board_chat_queued))
+        .route("/api/board/chat/new", post(new_board_chat))
+        .route("/api/board/chat/apply", post(apply_board_chat_proposal))
+        .route("/api/board/undo", post(undo_board))
         .route("/api/chats", post(start_chat).get(list_chats))
         .route("/api/chats/:id", get(get_chat).delete(close_chat))
         .route("/api/chats/:id/events", get(chat_events))
@@ -665,6 +680,100 @@ async fn analyze_board(
     ))
 }
 
+async fn get_board_chat(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PathQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let chat = state.board_chats.view_for_path(
+        &state.docs_root,
+        &state.runs_root,
+        &state.chats,
+        &q.path,
+    )?;
+    Ok(Json(json!({ "chat": chat })))
+}
+
+async fn send_board_chat(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BoardChatSendSpec>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let outcome = state
+        .board_chats
+        .send(&state.docs_root, &state.runs_root, &state.chats, req)
+        .await?;
+    Ok(Json(serde_json::to_value(outcome).map_err(|e| {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?))
+}
+
+#[derive(Deserialize)]
+struct BoardChatQueuedQuery {
+    path: String,
+    id: String,
+}
+
+async fn remove_board_chat_queued(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<BoardChatQueuedQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let removed = state
+        .board_chats
+        .remove_queued(&state.runs_root, &q.path, &q.id)?;
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+async fn new_board_chat(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    board::read_board(&state.docs_root, &req.path)?;
+    state.board_chats.new_dialogue(&state.runs_root, &req.path)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ApplyBoardProposalReq {
+    path: String,
+    proposal: String,
+    #[serde(default)]
+    skip: Vec<String>,
+    expect_rev: serde_json::Value,
+}
+
+async fn apply_board_chat_proposal(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ApplyBoardProposalReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let expect = revision_field(&req.expect_rev)?.to_string();
+    let result = state.board_chats.apply(
+        &state.docs_root,
+        &state.runs_root,
+        &req.path,
+        &req.proposal,
+        &req.skip,
+        &expect,
+    )?;
+    Ok(Json(serde_json::to_value(result).map_err(|e| {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?))
+}
+
+#[derive(Deserialize)]
+struct UndoBoardReq {
+    path: String,
+    undo: serde_json::Value,
+    expect_rev: serde_json::Value,
+}
+
+async fn undo_board(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UndoBoardReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let expect = revision_field(&req.expect_rev)?.to_string();
+    let rev = crate::proposals::undo(&state.docs_root, &req.path, &req.undo, &expect)?;
+    Ok(Json(json!({ "rev": rev })))
+}
+
 async fn start_chat(
     State(state): State<Arc<AppState>>,
     Json(spec): Json<ChatSpec>,
@@ -733,6 +842,21 @@ async fn close_chat(
     Ok(Json(json!({ "ok": true })))
 }
 
+fn chat_view_json(state: &AppState, id: &str) -> Option<String> {
+    if state.board_chats.has_chat(id) {
+        return state
+            .board_chats
+            .view_by_id(&state.docs_root, &state.runs_root, &state.chats, id)
+            .ok()
+            .and_then(|view| serde_json::to_string(&view).ok());
+    }
+    state
+        .chats
+        .view(id)
+        .ok()
+        .and_then(|view| serde_json::to_string(&view).ok())
+}
+
 async fn chat_events(
     State(state): State<Arc<AppState>>,
     AxPath(id): AxPath<String>,
@@ -742,22 +866,19 @@ async fn chat_events(
         // Send the current snapshot first so a tab opened late (or after a
         // lagged disconnect) is never waiting for a mutation that already
         // happened.
-        if let Ok(view) = state.chats.view(&id) {
-            if let Ok(json) = serde_json::to_string(&view) {
-                yield Ok(Event::default().event("chat").data(json));
-            }
+        if let Some(json) = chat_view_json(&state, &id) {
+            yield Ok(Event::default().event("chat").data(json));
         }
         loop {
             match rx.recv().await {
                 Ok(snap) => {
                     // The browser needs the transcript and the send gate, not
                     // zori's internal node shape; re-derive the view per frame.
-                    match state.chats.view(&id) {
-                        Ok(view) => {
-                            let json = serde_json::to_string(&view).unwrap_or_default();
+                    match chat_view_json(&state, &id) {
+                        Some(json) => {
                             yield Ok(Event::default().event("chat").data(json).id(snap.updated_at.to_string()));
                         }
-                        Err(_) => break,
+                        None => break,
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
